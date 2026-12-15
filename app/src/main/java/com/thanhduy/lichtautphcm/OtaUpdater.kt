@@ -1,0 +1,190 @@
+package com.thanhduy.lichtautphcm
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.core.content.FileProvider
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.util.concurrent.TimeUnit
+
+object OtaUpdater {
+
+    private val client: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(25, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
+
+    fun normalizeVersionUrl(input: String): String {
+        val trimmed = input.trim().removeSuffix("/")
+        return when {
+            trimmed.startsWith("http://") || trimmed.startsWith("https://") -> {
+                if (trimmed.endsWith(".json")) trimmed else "$trimmed/ota/version.json"
+            }
+            trimmed.contains("/") -> {
+                "https://raw.githubusercontent.com/$trimmed/main/ota/version.json"
+            }
+            else -> {
+                "https://raw.githubusercontent.com/tranthanhduy27042002-glitch/LichTauTPHCM/main/ota/version.json"
+            }
+        }
+    }
+
+    fun checkForUpdate(repoOrUrl: String): JSONObject {
+        val baseUrl = normalizeVersionUrl(repoOrUrl)
+        val sep = if (baseUrl.contains("?")) "&" else "?"
+        val url = "${baseUrl}${sep}t=${System.currentTimeMillis()}"
+
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", "LichTauTPHCM/${BuildConfig.VERSION_NAME}")
+            .header("Cache-Control", "no-cache")
+            .build()
+
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("Không đọc được version.json (HTTP ${resp.code})")
+            }
+            val body = resp.body?.string()?.trim() ?: ""
+            if (!body.startsWith("{")) {
+                throw IllegalStateException("Dữ liệu version.json không hợp lệ")
+            }
+            val json = JSONObject(body)
+            val remoteCode = json.optInt("versionCode", 0)
+            val remoteName = json.optString("versionName", "")
+            val apkUrl = json.optString("apkUrl", "")
+            val notes = json.optString("releaseNotes", "")
+
+            return JSONObject().apply {
+                put("ok", true)
+                put("currentVersionCode", BuildConfig.VERSION_CODE)
+                put("currentVersionName", BuildConfig.VERSION_NAME)
+                put("remoteVersionCode", remoteCode)
+                put("remoteVersionName", remoteName)
+                put("apkUrl", apkUrl)
+                put("releaseNotes", notes)
+                put("hasUpdate", remoteCode > BuildConfig.VERSION_CODE && apkUrl.startsWith("http"))
+            }
+        }
+    }
+
+    fun downloadAndValidateApk(
+        context: Context,
+        apkUrl: String,
+        onProgress: (percent: Int, downloadedMb: String, totalMb: String) -> Unit
+    ): File {
+        val otaDir = File(context.cacheDir, "ota").apply { mkdirs() }
+        val tempFile = File(otaDir, "update_temp.apk")
+        val finalFile = File(otaDir, "update.apk")
+        if (tempFile.exists()) tempFile.delete()
+
+        val req = Request.Builder()
+            .url(apkUrl)
+            .header("User-Agent", "LichTauTPHCM/${BuildConfig.VERSION_NAME}")
+            .header("Accept", "application/vnd.android.package-archive, application/octet-stream, */*")
+            .build()
+
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("Tải APK thất bại (HTTP ${resp.code})")
+            }
+            val contentType = resp.header("Content-Type")?.lowercase() ?: ""
+            if (contentType.contains("text/html")) {
+                throw IllegalStateException("Link tải trả về trang HTML thay vì file APK. Kiểm tra lại Release trên GitHub.")
+            }
+
+            val body = resp.body ?: throw IllegalStateException("Phản hồi tải về rỗng")
+            val totalBytes = body.contentLength()
+            var downloadedBytes = 0L
+            var lastPercent = -1
+
+            body.byteStream().use { input ->
+                FileOutputStream(tempFile).use { output ->
+                    val buffer = ByteArray(16 * 1024)
+                    var read: Int
+                    while (input.read(buffer).also { read = it } != -1) {
+                        output.write(buffer, 0, read)
+                        downloadedBytes += read
+                        val pct = if (totalBytes > 0) ((downloadedBytes * 100) / totalBytes).toInt().coerceIn(0, 100) else -1
+                        if (pct != lastPercent) {
+                            lastPercent = pct
+                            val dlMb = String.format("%.2f", downloadedBytes / (1024.0 * 1024.0))
+                            val totMb = if (totalBytes > 0) String.format("%.2f", totalBytes / (1024.0 * 1024.0)) else "?"
+                            onProgress(if (pct < 0) 50 else pct, dlMb, totMb)
+                        }
+                    }
+                    output.flush()
+                }
+            }
+
+            if (totalBytes > 0 && downloadedBytes != totalBytes) {
+                tempFile.delete()
+                throw IllegalStateException("Tải xuống bị gián đoạn ($downloadedBytes/$totalBytes bytes)")
+            }
+            if (downloadedBytes < 500_000L) {
+                tempFile.delete()
+                throw IllegalStateException("File APK quá nhỏ hoặc bị lỗi (${downloadedBytes / 1024} KB)")
+            }
+
+            val header = ByteArray(4)
+            FileInputStream(tempFile).use { it.read(header) }
+            val isZip = header[0] == 0x50.toByte() && header[1] == 0x4B.toByte() &&
+                header[2] == 0x03.toByte() && header[3] == 0x04.toByte()
+            if (!isZip) {
+                tempFile.delete()
+                throw IllegalStateException("File tải về không đúng định dạng APK hợp lệ")
+            }
+
+            if (finalFile.exists()) finalFile.delete()
+            if (!tempFile.renameTo(finalFile)) {
+                tempFile.copyTo(finalFile, overwrite = true)
+                tempFile.delete()
+            }
+            val sizeStr = String.format("%.2f", downloadedBytes / (1024.0 * 1024.0))
+            onProgress(100, sizeStr, sizeStr)
+            return finalFile
+        }
+    }
+
+    fun canInstallPackages(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.packageManager.canRequestPackageInstalls()
+        } else {
+            true
+        }
+    }
+
+    fun openInstallPermissionSettings(context: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${context.packageName}")
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+        }
+    }
+
+    fun installApk(context: Context, apkFile: File) {
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            apkFile
+        )
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }
+}
