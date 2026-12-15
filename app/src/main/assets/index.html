@@ -1,0 +1,562 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>Lịch Tàu TP.HCM</title>
+<style>
+  :root {
+    --bg: #0b1220;
+    --card: #131c2e;
+    --card-border: #1f2d47;
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --in: #22c55e;
+    --out: #f59e0b;
+    --move: #a855f7;
+  }
+  body.light {
+    --bg: #f1f5f9;
+    --card: #ffffff;
+    --card-border: #e2e8f0;
+    --text: #0f172a;
+    --muted: #64748b;
+    --accent: #0284c7;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    padding: 12px 12px 28px;
+  }
+  .ota-banner {
+    display: none;
+    background: linear-gradient(135deg, #0284c7, #1d4ed8);
+    color: #fff;
+    border-radius: 14px;
+    padding: 10px 12px;
+    margin-bottom: 10px;
+    font-size: 12px;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .ota-banner.show { display: flex; }
+  .ota-banner button {
+    background: #fff;
+    color: #0369a1;
+    padding: 6px 10px;
+    border-radius: 10px;
+    font-size: 12px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+  .header {
+    background: var(--card);
+    border: 1px solid var(--card-border);
+    border-radius: 18px;
+    padding: 12px;
+    margin-bottom: 12px;
+  }
+  .header-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .title-wrap h1 { margin: 0; font-size: 17px; font-weight: 700; }
+  .title-wrap small { color: var(--muted); font-size: 11px; }
+  .actions { display: flex; gap: 6px; }
+  button {
+    border: none;
+    border-radius: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    font-size: 13px;
+  }
+  .btn-icon {
+    background: rgba(148,163,184,0.15);
+    color: var(--text);
+    width: 36px; height: 36px;
+    font-size: 15px;
+  }
+  .btn-sync {
+    background: #0284c7;
+    color: #fff;
+    padding: 0 12px;
+    height: 36px;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .btn-sync.loading { opacity: 0.7; pointer-events: none; }
+  .meta-row {
+    display: flex;
+    justify-content: space-between;
+    margin-top: 10px;
+    padding-top: 8px;
+    border-top: 1px solid var(--card-border);
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .alert {
+    display: none;
+    background: rgba(245, 158, 11, 0.14);
+    border: 1px solid rgba(245, 158, 11, 0.45);
+    color: #fcd34d;
+    border-radius: 14px;
+    padding: 10px 12px;
+    font-size: 12px;
+    margin-bottom: 12px;
+  }
+  body.light .alert { color: #92400e; }
+  .stats {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+  .stat {
+    background: var(--card);
+    border: 2px solid var(--card-border);
+    border-radius: 16px;
+    padding: 12px;
+    cursor: pointer;
+  }
+  .stat.active { border-color: var(--accent); }
+  .stat-label { font-size: 13px; font-weight: 600; display: flex; justify-content: space-between; align-items: center; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+  .stat-num { font-size: 26px; font-weight: 800; margin: 4px 0 2px; }
+  .stat-sub { font-size: 11px; color: var(--muted); }
+  .controls {
+    display: flex;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  input, select {
+    background: var(--card);
+    border: 1px solid var(--card-border);
+    color: var(--text);
+    border-radius: 12px;
+    padding: 10px 12px;
+    font-size: 13px;
+    outline: none;
+  }
+  input { flex: 1; }
+  .list { display: flex; flex-direction: column; gap: 10px; }
+  .ship-card {
+    background: var(--card);
+    border: 1px solid var(--card-border);
+    border-left: 4px solid var(--in);
+    border-radius: 14px;
+    padding: 12px;
+  }
+  .ship-card.out { border-left-color: var(--out); }
+  .ship-card.move { border-left-color: var(--move); }
+  .ship-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 8px;
+  }
+  .ship-name { font-size: 15px; font-weight: 700; }
+  .badge {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 3px 8px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+  .badge.in { background: rgba(34,197,94,0.18); color: var(--in); }
+  .badge.out { background: rgba(245,158,11,0.18); color: var(--out); }
+  .badge.move { background: rgba(168,85,247,0.18); color: var(--move); }
+  .ship-meta { font-size: 12px; color: var(--muted); margin-top: 6px; line-height: 1.5; }
+  .empty {
+    text-align: center;
+    padding: 36px 16px;
+    color: var(--muted);
+    font-size: 13px;
+  }
+  .modal-bg {
+    display: none;
+    position: fixed;
+    inset: 0;
+    background: rgba(0,0,0,0.68);
+    z-index: 99;
+    align-items: flex-end;
+  }
+  .modal-bg.open { display: flex; }
+  .modal {
+    background: var(--card);
+    width: 100%;
+    max-height: 85vh;
+    overflow-y: auto;
+    border-radius: 20px 20px 0 0;
+    padding: 16px;
+    border-top: 1px solid var(--card-border);
+  }
+  .detail-row {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--card-border);
+    font-size: 13px;
+  }
+  .detail-k { color: var(--muted); }
+  .detail-v { font-weight: 600; text-align: right; }
+  .modal-actions { display: flex; gap: 8px; margin-top: 14px; }
+  .btn-primary { flex: 1; background: #0284c7; color: #fff; padding: 11px; }
+  .btn-success { flex: 1; background: #16a34a; color: #fff; padding: 11px; }
+  .btn-close { background: rgba(148,163,184,0.2); color: var(--text); padding: 11px 16px; }
+  .field-label { font-size: 12px; color: var(--muted); margin: 10px 0 5px; display: block; }
+  .full-input { width: 100%; }
+  .ota-box {
+    background: rgba(148,163,184,0.08);
+    border: 1px solid var(--card-border);
+    border-radius: 14px;
+    padding: 12px;
+    margin-top: 12px;
+    font-size: 12px;
+    line-height: 1.5;
+  }
+  .progress-wrap {
+    display: none;
+    margin-top: 10px;
+    background: rgba(148,163,184,0.2);
+    border-radius: 999px;
+    height: 8px;
+    overflow: hidden;
+  }
+  .progress-bar {
+    height: 100%;
+    width: 0%;
+    background: #22c55e;
+    transition: width 0.2s ease;
+  }
+  .footer-credit {
+    text-align: center;
+    font-size: 11px;
+    color: var(--muted);
+    margin-top: 18px;
+  }
+</style>
+</head>
+<body>
+
+<div class="ota-banner" id="otaBanner">
+  <span id="otaBannerText">Có bản cập nhật mới!</span>
+  <button onclick="openSettings()">Cập nhật ngay</button>
+</div>
+
+<div class="header">
+  <div class="header-top">
+    <div class="title-wrap">
+      <h1>Lịch Tàu TP.HCM</h1>
+      <small id="statusText">Sẵn sàng đồng bộ trực tiếp</small>
+    </div>
+    <div class="actions">
+      <button class="btn-icon" onclick="toggleTheme()" title="Sáng/Tối">☀️</button>
+      <button class="btn-icon" onclick="openSettings()" title="Cài đặt & OTA">⚙️</button>
+      <button class="btn-sync" id="syncBtn" onclick="triggerSync()">↻ Đồng bộ</button>
+    </div>
+  </div>
+  <div class="meta-row">
+    <span id="updatedAt">Cập nhật: --</span>
+    <span id="sourceStats">Cảng vụ: 0 • Hoa tiêu: 0</span>
+  </div>
+</div>
+
+<div class="alert" id="errorBox"></div>
+
+<div class="stats">
+  <div class="stat active" data-type="all" onclick="setType('all')">
+    <div class="stat-label">Tất cả <span class="dot" style="background:#94a3b8"></span></div>
+    <div class="stat-num" id="cntAll">0</div>
+    <div class="stat-sub">Tổng lượt tàu</div>
+  </div>
+  <div class="stat" data-type="in" onclick="setType('in')">
+    <div class="stat-label" style="color:var(--in)">Tàu Vào <span class="dot" style="background:var(--in)"></span></div>
+    <div class="stat-num" id="cntIn" style="color:var(--in)">0</div>
+    <div class="stat-sub">Đến cảng / Vào cầu</div>
+  </div>
+  <div class="stat" data-type="out" onclick="setType('out')">
+    <div class="stat-label" style="color:var(--out)">Tàu Ra <span class="dot" style="background:var(--out)"></span></div>
+    <div class="stat-num" id="cntOut" style="color:var(--out)">0</div>
+    <div class="stat-sub">Rời cảng / Xuất bến</div>
+  </div>
+  <div class="stat" data-type="move" onclick="setType('move')">
+    <div class="stat-label" style="color:var(--move)">Di Chuyển <span class="dot" style="background:var(--move)"></span></div>
+    <div class="stat-num" id="cntMove" style="color:var(--move)">0</div>
+    <div class="stat-sub">Dời cầu / Chuyển vị trí</div>
+  </div>
+</div>
+
+<div class="controls">
+  <input id="searchInput" type="text" placeholder="Tìm tên tàu, bến, đại lý..." oninput="render()" />
+  <select id="sourceFilter" onchange="render()">
+    <option value="all">Tất cả nguồn</option>
+    <option value="Cảng vụ TP.HCM">Cảng vụ TP.HCM</option>
+    <option value="Hoa tiêu Miền Nam">Hoa tiêu Miền Nam</option>
+  </select>
+</div>
+
+<div class="list" id="shipList">
+  <div class="empty">Đang tải dữ liệu trực tiếp từ Cảng vụ & Hoa tiêu...</div>
+</div>
+
+<div class="footer-credit" id="footerCredit">Lịch Tàu TP.HCM • Người phát triển: by ThanhDuy2k2</div>
+
+<div class="modal-bg" id="detailModal" onclick="if(event.target===this) closeModal('detailModal')">
+  <div class="modal">
+    <h3 id="modalTitle" style="margin:0 0 10px"></h3>
+    <div id="modalBody"></div>
+    <div class="modal-actions">
+      <button class="btn-primary" onclick="copyCurrentShip()">📋 Sao chép gửi Zalo</button>
+      <button class="btn-close" onclick="closeModal('detailModal')">Đóng</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-bg" id="settingsModal" onclick="if(event.target===this) closeModal('settingsModal')">
+  <div class="modal">
+    <h3 style="margin:0 0 6px">⚙️ Cài đặt & Cập nhật OTA</h3>
+    <div style="font-size:12px;color:var(--muted);margin-bottom:10px">
+      Phiên bản hiện tại: <b id="curVersionText">v1.1.0 (2)</b> • Người phát triển: <b>by ThanhDuy2k2</b>
+    </div>
+
+    <label class="field-label">Kho lưu trữ GitHub (owner/repo hoặc link version.json):</label>
+    <input id="otaRepoInput" class="full-input" type="text" placeholder="tranthanhduy27042002-glitch/LichTauTPHCM" />
+
+    <div class="ota-box">
+      <div id="otaStatusMsg">Nhấn <b>Kiểm tra cập nhật</b> để kiểm tra bản mới nhất từ GitHub Releases.</div>
+      <div class="progress-wrap" id="otaProgressWrap">
+        <div class="progress-bar" id="otaProgressBar"></div>
+      </div>
+    </div>
+
+    <div class="modal-actions">
+      <button class="btn-primary" id="btnCheckOta" onclick="checkOta()">🔍 Kiểm tra cập nhật</button>
+      <button class="btn-success" id="btnInstallOta" style="display:none" onclick="startOtaDownload()">⬇️ Tải & Cài đặt</button>
+      <button class="btn-close" onclick="closeModal('settingsModal')">Đóng</button>
+    </div>
+  </div>
+</div>
+
+<script>
+  const DEFAULT_REPO = 'tranthanhduy27042002-glitch/LichTauTPHCM';
+  let state = { ships: [], updatedAt: '', cangvuCount: 0, pilotcoCount: 0 };
+  let activeType = 'all';
+  let selectedShip = null;
+  let pendingOtaUrl = '';
+
+  function initVersionInfo() {
+    let verLabel = 'v1.1.0 (2)';
+    if (window.AndroidBridge && window.AndroidBridge.getAppVersion) {
+      try {
+        const v = JSON.parse(window.AndroidBridge.getAppVersion());
+        verLabel = `v${v.versionName} (${v.versionCode})`;
+      } catch (e) {}
+    }
+    document.getElementById('curVersionText').textContent = verLabel;
+    document.getElementById('footerCredit').textContent = `Lịch Tàu TP.HCM ${verLabel} • Người phát triển: by ThanhDuy2k2`;
+    document.getElementById('otaRepoInput').value = localStorage.getItem('ota_repo_v1') || DEFAULT_REPO;
+  }
+
+  function loadCache() {
+    try {
+      const saved = localStorage.getItem('lich_tau_cache_v1');
+      if (saved) {
+        state = JSON.parse(saved);
+        render();
+      }
+    } catch (e) {}
+  }
+
+  function triggerSync() {
+    const btn = document.getElementById('syncBtn');
+    btn.classList.add('loading');
+    btn.textContent = 'Đang tải...';
+    document.getElementById('statusText').textContent = 'Đang kết nối trực tiếp máy chủ...';
+    if (window.AndroidBridge && window.AndroidBridge.syncShips) {
+      window.AndroidBridge.syncShips();
+    } else {
+      onNativeSyncResult(JSON.stringify({ updatedAt: '--', ships: [], errors: ['Chạy ứng dụng trên Android APK để đồng bộ trực tiếp.'] }));
+    }
+  }
+
+  window.onNativeSyncResult = function(jsonStr) {
+    const btn = document.getElementById('syncBtn');
+    btn.classList.remove('loading');
+    btn.textContent = '↻ Đồng bộ';
+    try {
+      const data = JSON.parse(jsonStr);
+      const errBox = document.getElementById('errorBox');
+      if (data.errors && data.errors.length > 0) {
+        errBox.style.display = 'block';
+        errBox.textContent = 'Lưu ý: ' + data.errors.join(' | ');
+      } else {
+        errBox.style.display = 'none';
+      }
+      if (data.ships && data.ships.length > 0) {
+        state = data;
+        localStorage.setItem('lich_tau_cache_v1', JSON.stringify(state));
+        document.getElementById('statusText').textContent = 'Đồng bộ trực tiếp thành công';
+      } else {
+        document.getElementById('statusText').textContent = 'Không lấy được dữ liệu mới (đang giữ bộ nhớ đệm)';
+      }
+      render();
+    } catch (e) {
+      document.getElementById('statusText').textContent = 'Lỗi đọc dữ liệu';
+    }
+  };
+
+  function openSettings() {
+    document.getElementById('settingsModal').classList.add('open');
+  }
+
+  function closeModal(id) {
+    document.getElementById(id).classList.remove('open');
+  }
+
+  function checkOta(silent = false) {
+    const repo = (document.getElementById('otaRepoInput').value || DEFAULT_REPO).trim();
+    localStorage.setItem('ota_repo_v1', repo);
+    if (!silent) {
+      document.getElementById('otaStatusMsg').textContent = 'Đang kiểm tra phiên bản mới từ GitHub...';
+      document.getElementById('btnInstallOta').style.display = 'none';
+      document.getElementById('otaProgressWrap').style.display = 'none';
+    }
+    if (window.AndroidBridge && window.AndroidBridge.checkOtaUpdate) {
+      window.AndroidBridge.checkOtaUpdate(repo);
+    }
+  }
+
+  window.onOtaCheckResult = function(jsonStr) {
+    try {
+      const res = JSON.parse(jsonStr);
+      if (!res.ok) {
+        document.getElementById('otaStatusMsg').innerHTML = `<span style="color:#f59e0b">⚠️ ${escapeHtml(res.error)}</span>`;
+        return;
+      }
+      if (res.hasUpdate) {
+        pendingOtaUrl = res.apkUrl;
+        document.getElementById('otaBannerText').textContent = `Có bản mới v${res.remoteVersionName} (${res.remoteVersionCode})`;
+        document.getElementById('otaBanner').classList.add('show');
+        document.getElementById('otaStatusMsg').innerHTML =
+          `✅ <b>Đã có bản mới: v${escapeHtml(res.remoteVersionName)} (${res.remoteVersionCode})</b><br/>` +
+          `${escapeHtml(res.releaseNotes || 'Sẵn sàng tải xuống và cài đặt.')}`;
+        document.getElementById('btnInstallOta').style.display = 'block';
+      } else {
+        document.getElementById('otaStatusMsg').innerHTML =
+          `✔️ Bạn đang dùng phiên bản mới nhất <b>v${escapeHtml(res.currentVersionName)} (${res.currentVersionCode})</b>.`;
+        document.getElementById('btnInstallOta').style.display = 'none';
+      }
+    } catch (e) {}
+  };
+
+  function startOtaDownload() {
+    if (!pendingOtaUrl) return;
+    document.getElementById('btnInstallOta').disabled = true;
+    document.getElementById('otaProgressWrap').style.display = 'block';
+    document.getElementById('otaProgressBar').style.width = '5%';
+    document.getElementById('otaStatusMsg').textContent = 'Đang tải file APK và kiểm tra tính toàn vẹn...';
+    if (window.AndroidBridge && window.AndroidBridge.downloadAndInstallOta) {
+      window.AndroidBridge.downloadAndInstallOta(pendingOtaUrl);
+    }
+  }
+
+  window.onOtaDownloadProgress = function(jsonStr) {
+    try {
+      const p = JSON.parse(jsonStr);
+      if (p.status === 'downloading') {
+        document.getElementById('otaProgressWrap').style.display = 'block';
+        document.getElementById('otaProgressBar').style.width = `${p.percent}%`;
+        document.getElementById('otaStatusMsg').textContent = `Đang tải xuống: ${p.percent}% (${p.downloadedMb} / ${p.totalMb} MB)`;
+      } else if (p.status === 'ready') {
+        document.getElementById('otaProgressBar').style.width = '100%';
+        document.getElementById('otaStatusMsg').innerHTML = `✅ ${escapeHtml(p.message)}`;
+        document.getElementById('btnInstallOta').disabled = false;
+      } else if (p.status === 'need_permission') {
+        document.getElementById('otaStatusMsg').innerHTML = `🔐 ${escapeHtml(p.message)}`;
+        document.getElementById('btnInstallOta').disabled = false;
+      } else if (p.status === 'error') {
+        document.getElementById('otaStatusMsg').innerHTML = `<span style="color:#ef4444">❌ ${escapeHtml(p.message)}</span>`;
+        document.getElementById('btnInstallOta').disabled = false;
+      }
+    } catch (e) {}
+  };
+
+  function setType(t) {
+    activeType = t;
+    document.querySelectorAll('.stat').forEach(el => {
+      el.classList.toggle('active', el.dataset.type === t);
+    });
+    render();
+  }
+
+  function toggleTheme() {
+    document.body.classList.toggle('light');
+  }
+
+  function render() {
+    const q = (document.getElementById('searchInput').value || '').toLowerCase().trim();
+    const src = document.getElementById('sourceFilter').value;
+    const ships = state.ships || [];
+
+    const bySource = src === 'all' ? ships : ships.filter(s => s.source === src);
+    document.getElementById('cntAll').textContent = bySource.length;
+    document.getElementById('cntIn').textContent = bySource.filter(s => s.type === 'in').length;
+    document.getElementById('cntOut').textContent = bySource.filter(s => s.type === 'out').length;
+    document.getElementById('cntMove').textContent = bySource.filter(s => s.type === 'move').length;
+    document.getElementById('updatedAt').textContent = 'Cập nhật: ' + (state.updatedAt || '--');
+    document.getElementById('sourceStats').textContent = `Cảng vụ: ${state.cangvuCount || 0} • Hoa tiêu: ${state.pilotcoCount || 0}`;
+
+    const filtered = bySource.filter(s => {
+      if (activeType !== 'all' && s.type !== activeType) return false;
+      if (!q) return true;
+      const hay = (s.name + ' ' + s.route + ' ' + s.spec + ' ' + JSON.stringify(s.details || {})).toLowerCase();
+      return hay.includes(q);
+    });
+
+    const listEl = document.getElementById('shipList');
+    if (filtered.length === 0) {
+      listEl.innerHTML = '<div class="empty">Không có lượt tàu phù hợp. Nhấn <b>Đồng bộ</b> để tải lại.</div>';
+      return;
+    }
+
+    const typeLabel = { in: 'Tàu Vào', out: 'Tàu Ra', move: 'Di Chuyển' };
+    listEl.innerHTML = filtered.map((s, idx) => `
+      <div class="ship-card ${s.type}" onclick='openDetail(${idx})'>
+        <div class="ship-top">
+          <div class="ship-name">${escapeHtml(s.name)}</div>
+          <span class="badge ${s.type}">${typeLabel[s.type] || 'Tàu Vào'}</span>
+        </div>
+        <div class="ship-meta">
+          ${s.time ? `🕒 <b>${escapeHtml(s.time)}</b><br/>` : ''}
+          ${s.route ? `⚓ ${escapeHtml(s.route)}<br/>` : ''}
+          ${s.spec ? `📏 ${escapeHtml(s.spec)}<br/>` : ''}
+          <span>📡 ${escapeHtml(s.source)}</span>
+        </div>
+      </div>
+    `).join('');
+
+    window._renderedShips = filtered;
+  }
+
+  function openDetail(idx) {
+    selectedShip = window._renderedShips[idx];
+    if (!selectedShip) return;
+    document.getElementById('modalTitle').textContent = selectedShip.name;
+    const details = selectedShip.details || {};
+    const rows = Object.keys(details).map(k => `
+      <div class="detail-row">
+        <span class="detail-k">${escapeHtml(k)}</span>
+        <span class="detail-v">${escapeHtml(details[k])}</span>
+      </div>
+    `).join('');
+    document.getElementById('modalBody').innerHTML = rows || '<div class="empty">Không có thêm chi tiết</div>';
+    document.getElementById('de
