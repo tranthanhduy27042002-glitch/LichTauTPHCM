@@ -67,9 +67,10 @@
     justify-content: space-between;
     gap: 8px;
   }
+  .title-wrap { min-width: 0; flex: 1; }
   .title-wrap h1 { margin: 0; font-size: 17px; font-weight: 700; }
-  .title-wrap small { color: var(--muted); font-size: 11px; }
-  .actions { display: flex; gap: 6px; }
+  .title-wrap small { color: var(--muted); font-size: 11px; display: block; margin-top: 2px; }
+  .actions { display: flex; gap: 6px; flex-shrink: 0; }
   button {
     border: none;
     border-radius: 12px;
@@ -91,11 +92,13 @@
     display: flex;
     align-items: center;
     gap: 5px;
+    white-space: nowrap;
   }
-  .btn-sync.loading { opacity: 0.7; pointer-events: none; }
+  .btn-sync.loading { opacity: 0.65; pointer-events: none; }
   .meta-row {
     display: flex;
     justify-content: space-between;
+    gap: 8px;
     margin-top: 10px;
     padding-top: 8px;
     border-top: 1px solid var(--card-border);
@@ -111,8 +114,22 @@
     padding: 10px 12px;
     font-size: 12px;
     margin-bottom: 12px;
+    line-height: 1.45;
   }
   body.light .alert { color: #92400e; }
+  .quick-links {
+    display: flex;
+    gap: 8px;
+    margin-top: 8px;
+    flex-wrap: wrap;
+  }
+  .quick-links button {
+    background: rgba(56, 189, 248, 0.16);
+    color: var(--accent);
+    padding: 6px 10px;
+    font-size: 12px;
+    border-radius: 10px;
+  }
   .stats {
     display: grid;
     grid-template-columns: 1fr 1fr;
@@ -145,7 +162,7 @@
     font-size: 13px;
     outline: none;
   }
-  input { flex: 1; }
+  input { flex: 1; min-width: 0; }
   .list { display: flex; flex-direction: column; gap: 10px; }
   .ship-card {
     background: var(--card);
@@ -176,9 +193,10 @@
   .ship-meta { font-size: 12px; color: var(--muted); margin-top: 6px; line-height: 1.5; }
   .empty {
     text-align: center;
-    padding: 36px 16px;
+    padding: 32px 16px;
     color: var(--muted);
     font-size: 13px;
+    line-height: 1.5;
   }
   .modal-bg {
     display: none;
@@ -249,19 +267,19 @@
 
 <div class="ota-banner" id="otaBanner">
   <span id="otaBannerText">Có bản cập nhật mới!</span>
-  <button onclick="openSettings()">Cập nhật ngay</button>
+  <button type="button" onclick="openSettings()">Cập nhật ngay</button>
 </div>
 
 <div class="header">
   <div class="header-top">
     <div class="title-wrap">
       <h1>Lịch Tàu TP.HCM</h1>
-      <small id="statusText">Sẵn sàng đồng bộ trực tiếp</small>
+      <small id="statusText">Đang khởi động...</small>
     </div>
     <div class="actions">
-      <button class="btn-icon" onclick="toggleTheme()" title="Sáng/Tối">☀️</button>
-      <button class="btn-icon" onclick="openSettings()" title="Cài đặt & OTA">⚙️</button>
-      <button class="btn-sync" id="syncBtn" onclick="triggerSync()">↻ Đồng bộ</button>
+      <button type="button" class="btn-icon" onclick="toggleTheme()" title="Sáng/Tối">☀️</button>
+      <button type="button" class="btn-icon" onclick="openSettings()" title="Cài đặt & OTA">⚙️</button>
+      <button type="button" class="btn-sync" id="syncBtn" onclick="triggerSync()">↻ Đồng bộ</button>
     </div>
   </div>
   <div class="meta-row">
@@ -305,7 +323,7 @@
 </div>
 
 <div class="list" id="shipList">
-  <div class="empty">Đang tải dữ liệu trực tiếp từ Cảng vụ & Hoa tiêu...</div>
+  <div class="empty">Đang kết nối dữ liệu trực tiếp...</div>
 </div>
 
 <div class="footer-credit" id="footerCredit">Lịch Tàu TP.HCM • Người phát triển: by ThanhDuy2k2</div>
@@ -315,8 +333,8 @@
     <h3 id="modalTitle" style="margin:0 0 10px"></h3>
     <div id="modalBody"></div>
     <div class="modal-actions">
-      <button class="btn-primary" onclick="copyCurrentShip()">📋 Sao chép gửi Zalo</button>
-      <button class="btn-close" onclick="closeModal('detailModal')">Đóng</button>
+      <button type="button" class="btn-primary" onclick="copyCurrentShip()">📋 Sao chép gửi Zalo</button>
+      <button type="button" class="btn-close" onclick="closeModal('detailModal')">Đóng</button>
     </div>
   </div>
 </div>
@@ -325,7 +343,7 @@
   <div class="modal">
     <h3 style="margin:0 0 6px">⚙️ Cài đặt & Cập nhật OTA</h3>
     <div style="font-size:12px;color:var(--muted);margin-bottom:10px">
-      Phiên bản hiện tại: <b id="curVersionText">v1.1.0 (2)</b> • Người phát triển: <b>by ThanhDuy2k2</b>
+      Phiên bản hiện tại: <b id="curVersionText">v1.2.0 (3)</b> • Người phát triển: <b>by ThanhDuy2k2</b>
     </div>
 
     <label class="field-label">Kho lưu trữ GitHub (owner/repo hoặc link version.json):</label>
@@ -338,37 +356,58 @@
       </div>
     </div>
 
+    <div class="quick-links">
+      <button type="button" onclick="openSourceUrl('https://www.pilotcosouth.vn/ke-hoach-dieu-dong-tau')">🌐 Mở Hoa tiêu</button>
+      <button type="button" onclick="openSourceUrl('https://cangvuhanghaitphcm.gov.vn/index.aspx?page=shipschedule&cat=3107')">🌐 Mở Cảng vụ</button>
+    </div>
+
     <div class="modal-actions">
-      <button class="btn-primary" id="btnCheckOta" onclick="checkOta()">🔍 Kiểm tra cập nhật</button>
-      <button class="btn-success" id="btnInstallOta" style="display:none" onclick="startOtaDownload()">⬇️ Tải & Cài đặt</button>
-      <button class="btn-close" onclick="closeModal('settingsModal')">Đóng</button>
+      <button type="button" class="btn-primary" id="btnCheckOta" onclick="checkOta(false)">🔍 Kiểm tra cập nhật</button>
+      <button type="button" class="btn-success" id="btnInstallOta" style="display:none" onclick="startOtaDownload()">⬇️ Tải & Cài đặt</button>
+      <button type="button" class="btn-close" onclick="closeModal('settingsModal')">Đóng</button>
     </div>
   </div>
 </div>
 
 <script>
-  const DEFAULT_REPO = 'tranthanhduy27042002-glitch/LichTauTPHCM';
-  let state = { ships: [], updatedAt: '', cangvuCount: 0, pilotcoCount: 0 };
-  let activeType = 'all';
-  let selectedShip = null;
-  let pendingOtaUrl = '';
+  window.onerror = function(msg, src, line) {
+    var box = document.getElementById('errorBox');
+    if (box) {
+      box.style.display = 'block';
+      box.textContent = 'Lỗi giao diện (dòng ' + line + '): ' + msg;
+    }
+  };
+
+  var DEFAULT_REPO = 'tranthanhduy27042002-glitch/LichTauTPHCM';
+  var state = { ships: [], updatedAt: '', cangvuCount: 0, pilotcoCount: 0 };
+  var activeType = 'all';
+  var selectedShip = null;
+  var pendingOtaUrl = '';
+  var syncTimer = null;
+
+  function safeGet(key) {
+    try { return window.localStorage ? localStorage.getItem(key) : null; } catch (e) { return null; }
+  }
+  function safeSet(key, val) {
+    try { if (window.localStorage) localStorage.setItem(key, val); } catch (e) {}
+  }
 
   function initVersionInfo() {
-    let verLabel = 'v1.1.0 (2)';
+    var verLabel = 'v1.2.0 (3)';
     if (window.AndroidBridge && window.AndroidBridge.getAppVersion) {
       try {
-        const v = JSON.parse(window.AndroidBridge.getAppVersion());
-        verLabel = `v${v.versionName} (${v.versionCode})`;
+        var v = JSON.parse(window.AndroidBridge.getAppVersion());
+        verLabel = 'v' + v.versionName + ' (' + v.versionCode + ')';
       } catch (e) {}
     }
     document.getElementById('curVersionText').textContent = verLabel;
-    document.getElementById('footerCredit').textContent = `Lịch Tàu TP.HCM ${verLabel} • Người phát triển: by ThanhDuy2k2`;
-    document.getElementById('otaRepoInput').value = localStorage.getItem('ota_repo_v1') || DEFAULT_REPO;
+    document.getElementById('footerCredit').textContent = 'Lịch Tàu TP.HCM ' + verLabel + ' • Người phát triển: by ThanhDuy2k2';
+    document.getElementById('otaRepoInput').value = safeGet('ota_repo_v1') || DEFAULT_REPO;
   }
 
   function loadCache() {
     try {
-      const saved = localStorage.getItem('lich_tau_cache_v1');
+      var saved = safeGet('lich_tau_cache_v1');
       if (saved) {
         state = JSON.parse(saved);
         render();
@@ -377,40 +416,60 @@
   }
 
   function triggerSync() {
-    const btn = document.getElementById('syncBtn');
+    var btn = document.getElementById('syncBtn');
     btn.classList.add('loading');
     btn.textContent = 'Đang tải...';
     document.getElementById('statusText').textContent = 'Đang kết nối trực tiếp máy chủ...';
+    if (syncTimer) clearTimeout(syncTimer);
+    syncTimer = setTimeout(function() {
+      btn.classList.remove('loading');
+      btn.textContent = '↻ Đồng bộ';
+      document.getElementById('statusText').textContent = 'Hết thời gian chờ kết nối';
+    }, 35000);
+
     if (window.AndroidBridge && window.AndroidBridge.syncShips) {
       window.AndroidBridge.syncShips();
     } else {
-      onNativeSyncResult(JSON.stringify({ updatedAt: '--', ships: [], errors: ['Chạy ứng dụng trên Android APK để đồng bộ trực tiếp.'] }));
+      clearTimeout(syncTimer);
+      onNativeSyncResult(JSON.stringify({
+        updatedAt: '--',
+        cangvuCount: 0,
+        pilotcoCount: 0,
+        ships: [],
+        errors: ['Không tìm thấy cầu nối AndroidBridge.']
+      }));
     }
   }
 
   window.onNativeSyncResult = function(jsonStr) {
-    const btn = document.getElementById('syncBtn');
+    if (syncTimer) clearTimeout(syncTimer);
+    var btn = document.getElementById('syncBtn');
     btn.classList.remove('loading');
     btn.textContent = '↻ Đồng bộ';
     try {
-      const data = JSON.parse(jsonStr);
-      const errBox = document.getElementById('errorBox');
+      var data = JSON.parse(jsonStr);
+      var errBox = document.getElementById('errorBox');
       if (data.errors && data.errors.length > 0) {
         errBox.style.display = 'block';
-        errBox.textContent = 'Lưu ý: ' + data.errors.join(' | ');
+        errBox.innerHTML = '<b>Lưu ý:</b> ' + escapeHtml(data.errors.join(' | ')) +
+          '<div class="quick-links">' +
+          '<button type="button" onclick="openSourceUrl(\'https://www.pilotcosouth.vn/ke-hoach-dieu-dong-tau\')">Mở Hoa tiêu</button>' +
+          '<button type="button" onclick="openSourceUrl(\'https://cangvuhanghaitphcm.gov.vn/index.aspx?page=shipschedule&cat=3107\')">Mở Cảng vụ</button>' +
+          '</div>';
       } else {
         errBox.style.display = 'none';
       }
       if (data.ships && data.ships.length > 0) {
         state = data;
-        localStorage.setItem('lich_tau_cache_v1', JSON.stringify(state));
+        safeSet('lich_tau_cache_v1', JSON.stringify(state));
         document.getElementById('statusText').textContent = 'Đồng bộ trực tiếp thành công';
       } else {
-        document.getElementById('statusText').textContent = 'Không lấy được dữ liệu mới (đang giữ bộ nhớ đệm)';
+        state.updatedAt = data.updatedAt || state.updatedAt;
+        document.getElementById('statusText').textContent = 'Chưa tải được dữ liệu mới';
       }
       render();
     } catch (e) {
-      document.getElementById('statusText').textContent = 'Lỗi đọc dữ liệu';
+      document.getElementById('statusText').textContent = 'Lỗi xử lý dữ liệu: ' + e.message;
     }
   };
 
@@ -422,9 +481,17 @@
     document.getElementById(id).classList.remove('open');
   }
 
-  function checkOta(silent = false) {
-    const repo = (document.getElementById('otaRepoInput').value || DEFAULT_REPO).trim();
-    localStorage.setItem('ota_repo_v1', repo);
+  function openSourceUrl(url) {
+    if (window.AndroidBridge && window.AndroidBridge.openUrl) {
+      window.AndroidBridge.openUrl(url);
+    } else {
+      window.open(url, '_blank');
+    }
+  }
+
+  function checkOta(silent) {
+    var repo = (document.getElementById('otaRepoInput').value || DEFAULT_REPO).trim();
+    safeSet('ota_repo_v1', repo);
     if (!silent) {
       document.getElementById('otaStatusMsg').textContent = 'Đang kiểm tra phiên bản mới từ GitHub...';
       document.getElementById('btnInstallOta').style.display = 'none';
@@ -437,22 +504,22 @@
 
   window.onOtaCheckResult = function(jsonStr) {
     try {
-      const res = JSON.parse(jsonStr);
+      var res = JSON.parse(jsonStr);
       if (!res.ok) {
-        document.getElementById('otaStatusMsg').innerHTML = `<span style="color:#f59e0b">⚠️ ${escapeHtml(res.error)}</span>`;
+        document.getElementById('otaStatusMsg').innerHTML = '<span style="color:#f59e0b">⚠️ ' + escapeHtml(res.error) + '</span>';
         return;
       }
       if (res.hasUpdate) {
         pendingOtaUrl = res.apkUrl;
-        document.getElementById('otaBannerText').textContent = `Có bản mới v${res.remoteVersionName} (${res.remoteVersionCode})`;
+        document.getElementById('otaBannerText').textContent = 'Có bản mới v' + res.remoteVersionName + ' (' + res.remoteVersionCode + ')';
         document.getElementById('otaBanner').classList.add('show');
         document.getElementById('otaStatusMsg').innerHTML =
-          `✅ <b>Đã có bản mới: v${escapeHtml(res.remoteVersionName)} (${res.remoteVersionCode})</b><br/>` +
-          `${escapeHtml(res.releaseNotes || 'Sẵn sàng tải xuống và cài đặt.')}`;
+          '✅ <b>Đã có bản mới: v' + escapeHtml(res.remoteVersionName) + ' (' + res.remoteVersionCode + ')</b><br/>' +
+          escapeHtml(res.releaseNotes || 'Sẵn sàng tải xuống và cài đặt.');
         document.getElementById('btnInstallOta').style.display = 'block';
       } else {
         document.getElementById('otaStatusMsg').innerHTML =
-          `✔️ Bạn đang dùng phiên bản mới nhất <b>v${escapeHtml(res.currentVersionName)} (${res.currentVersionCode})</b>.`;
+          '✔️ Bạn đang dùng phiên bản mới nhất <b>v' + escapeHtml(res.currentVersionName) + ' (' + res.currentVersionCode + ')</b>.';
         document.getElementById('btnInstallOta').style.display = 'none';
       }
     } catch (e) {}
@@ -471,20 +538,20 @@
 
   window.onOtaDownloadProgress = function(jsonStr) {
     try {
-      const p = JSON.parse(jsonStr);
+      var p = JSON.parse(jsonStr);
       if (p.status === 'downloading') {
         document.getElementById('otaProgressWrap').style.display = 'block';
-        document.getElementById('otaProgressBar').style.width = `${p.percent}%`;
-        document.getElementById('otaStatusMsg').textContent = `Đang tải xuống: ${p.percent}% (${p.downloadedMb} / ${p.totalMb} MB)`;
+        document.getElementById('otaProgressBar').style.width = p.percent + '%';
+        document.getElementById('otaStatusMsg').textContent = 'Đang tải xuống: ' + p.percent + '% (' + p.downloadedMb + ' / ' + p.totalMb + ' MB)';
       } else if (p.status === 'ready') {
         document.getElementById('otaProgressBar').style.width = '100%';
-        document.getElementById('otaStatusMsg').innerHTML = `✅ ${escapeHtml(p.message)}`;
+        document.getElementById('otaStatusMsg').innerHTML = '✅ ' + escapeHtml(p.message);
         document.getElementById('btnInstallOta').disabled = false;
       } else if (p.status === 'need_permission') {
-        document.getElementById('otaStatusMsg').innerHTML = `🔐 ${escapeHtml(p.message)}`;
+        document.getElementById('otaStatusMsg').innerHTML = '🔐 ' + escapeHtml(p.message);
         document.getElementById('btnInstallOta').disabled = false;
       } else if (p.status === 'error') {
-        document.getElementById('otaStatusMsg').innerHTML = `<span style="color:#ef4444">❌ ${escapeHtml(p.message)}</span>`;
+        document.getElementById('otaStatusMsg').innerHTML = '<span style="color:#ef4444">❌ ' + escapeHtml(p.message) + '</span>';
         document.getElementById('btnInstallOta').disabled = false;
       }
     } catch (e) {}
@@ -492,9 +559,10 @@
 
   function setType(t) {
     activeType = t;
-    document.querySelectorAll('.stat').forEach(el => {
-      el.classList.toggle('active', el.dataset.type === t);
-    });
+    var els = document.querySelectorAll('.stat');
+    for (var i = 0; i < els.length; i++) {
+      els[i].classList.toggle('active', els[i].getAttribute('data-type') === t);
+    }
     render();
   }
 
@@ -503,60 +571,9 @@
   }
 
   function render() {
-    const q = (document.getElementById('searchInput').value || '').toLowerCase().trim();
-    const src = document.getElementById('sourceFilter').value;
-    const ships = state.ships || [];
+    var q = (document.getElementById('searchInput').value || '').toLowerCase().trim();
+    var src = document.getElementById('sourceFilter').value;
+    var ships = state.ships || [];
 
-    const bySource = src === 'all' ? ships : ships.filter(s => s.source === src);
-    document.getElementById('cntAll').textContent = bySource.length;
-    document.getElementById('cntIn').textContent = bySource.filter(s => s.type === 'in').length;
-    document.getElementById('cntOut').textContent = bySource.filter(s => s.type === 'out').length;
-    document.getElementById('cntMove').textContent = bySource.filter(s => s.type === 'move').length;
-    document.getElementById('updatedAt').textContent = 'Cập nhật: ' + (state.updatedAt || '--');
-    document.getElementById('sourceStats').textContent = `Cảng vụ: ${state.cangvuCount || 0} • Hoa tiêu: ${state.pilotcoCount || 0}`;
-
-    const filtered = bySource.filter(s => {
-      if (activeType !== 'all' && s.type !== activeType) return false;
-      if (!q) return true;
-      const hay = (s.name + ' ' + s.route + ' ' + s.spec + ' ' + JSON.stringify(s.details || {})).toLowerCase();
-      return hay.includes(q);
-    });
-
-    const listEl = document.getElementById('shipList');
-    if (filtered.length === 0) {
-      listEl.innerHTML = '<div class="empty">Không có lượt tàu phù hợp. Nhấn <b>Đồng bộ</b> để tải lại.</div>';
-      return;
-    }
-
-    const typeLabel = { in: 'Tàu Vào', out: 'Tàu Ra', move: 'Di Chuyển' };
-    listEl.innerHTML = filtered.map((s, idx) => `
-      <div class="ship-card ${s.type}" onclick='openDetail(${idx})'>
-        <div class="ship-top">
-          <div class="ship-name">${escapeHtml(s.name)}</div>
-          <span class="badge ${s.type}">${typeLabel[s.type] || 'Tàu Vào'}</span>
-        </div>
-        <div class="ship-meta">
-          ${s.time ? `🕒 <b>${escapeHtml(s.time)}</b><br/>` : ''}
-          ${s.route ? `⚓ ${escapeHtml(s.route)}<br/>` : ''}
-          ${s.spec ? `📏 ${escapeHtml(s.spec)}<br/>` : ''}
-          <span>📡 ${escapeHtml(s.source)}</span>
-        </div>
-      </div>
-    `).join('');
-
-    window._renderedShips = filtered;
-  }
-
-  function openDetail(idx) {
-    selectedShip = window._renderedShips[idx];
-    if (!selectedShip) return;
-    document.getElementById('modalTitle').textContent = selectedShip.name;
-    const details = selectedShip.details || {};
-    const rows = Object.keys(details).map(k => `
-      <div class="detail-row">
-        <span class="detail-k">${escapeHtml(k)}</span>
-        <span class="detail-v">${escapeHtml(details[k])}</span>
-      </div>
-    `).join('');
-    document.getElementById('modalBody').innerHTML = rows || '<div class="empty">Không có thêm chi tiết</div>';
-    document.getElementById('de
+    var bySource = src === 'all' ? ships : ships.filter(function(s) { return s.source === src; });
+    
