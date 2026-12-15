@@ -6,6 +6,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
+import java.net.URI
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.text.SimpleDateFormat
@@ -19,8 +20,9 @@ import javax.net.ssl.X509TrustManager
 
 object ShipRepository {
 
-    private const val URL_CANGVU = "https://cangvuhanghaitphcm.gov.vn/index.aspx?page=shipschedule&cat=3107"
-    private const val URL_PILOTCO = "https://www.pilotcosouth.vn/ke-hoach-dieu-dong-tau"
+    const val URL_CANGVU = "https://cangvuhanghaitphcm.gov.vn/index.aspx?page=shipschedule&cat=3107"
+    const val URL_CANGVU_PLAN = "https://kehoach.cangvuhanghaitphcm.gov.vn/"
+    const val URL_PILOTCO = "https://www.pilotcosouth.vn/ke-hoach-dieu-dong-tau"
 
     private val client: OkHttpClient by lazy {
         val trustAll = object : X509TrustManager {
@@ -34,26 +36,18 @@ object ShipRepository {
         OkHttpClient.Builder()
             .sslSocketFactory(sslContext.socketFactory, trustAll)
             .hostnameVerifier { _, _ -> true }
-            .connectTimeout(25, TimeUnit.SECONDS)
+            .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(25, TimeUnit.SECONDS)
             .followRedirects(true)
+            .followSslRedirects(true)
             .build()
     }
 
-    fun fetchAllAsJson(): String {
+    fun fetchAll(): JSONObject {
         val ships = JSONArray()
         val errors = JSONArray()
         var cangvuCount = 0
         var pilotcoCount = 0
-
-        try {
-            val html = downloadHtml(URL_CANGVU)
-            val list = parseHtmlTables(html, "Cảng vụ TP.HCM")
-            cangvuCount = list.size
-            list.forEach { ships.put(it) }
-        } catch (e: Exception) {
-            errors.put("Cảng vụ TP.HCM: ${e.message ?: "Lỗi kết nối"}")
-        }
 
         try {
             val html = downloadHtml(URL_PILOTCO)
@@ -64,18 +58,55 @@ object ShipRepository {
             errors.put("Hoa tiêu Miền Nam: ${e.message ?: "Lỗi kết nối"}")
         }
 
-        val sdf = SimpleDateFormat("HH:mm (dd/MM)", Locale("vi", "VN")).apply {
-            timeZone = TimeZone.getTimeZone("Asia/Ho_Chi_Minh")
+        try {
+            val list = fetchCangVuDirect()
+            cangvuCount = list.size
+            list.forEach { ships.put(it) }
+        } catch (e: Exception) {
+            errors.put("Cảng vụ TP.HCM: ${e.message ?: "Lỗi kết nối"}")
         }
 
-        val root = JSONObject().apply {
-            put("updatedAt", sdf.format(Date()))
+        return JSONObject().apply {
+            put("updatedAt", nowVnTime())
             put("cangvuCount", cangvuCount)
             put("pilotcoCount", pilotcoCount)
             put("ships", ships)
             put("errors", errors)
         }
-        return root.toString()
+    }
+
+    fun nowVnTime(): String {
+        val sdf = SimpleDateFormat("HH:mm (dd/MM)", Locale("vi", "VN")).apply {
+            timeZone = TimeZone.getTimeZone("Asia/Ho_Chi_Minh")
+        }
+        return sdf.format(Date())
+    }
+
+    private fun fetchCangVuDirect(): List<JSONObject> {
+        val html = downloadHtml(URL_CANGVU)
+        val direct = parseHtmlTables(html, "Cảng vụ TP.HCM")
+        if (direct.isNotEmpty()) return direct
+
+        val doc = Jsoup.parse(html, URL_CANGVU)
+        for (iframe in doc.select("iframe[src]")) {
+            val src = iframe.absUrl("src").ifBlank { resolveUrl(URL_CANGVU, iframe.attr("src")) }
+            if (src.startsWith("http")) {
+                runCatching {
+                    val subHtml = downloadHtml(src)
+                    val subList = parseHtmlTables(subHtml, "Cảng vụ TP.HCM")
+                    if (subList.isNotEmpty()) return subList
+                }
+            }
+        }
+
+        return runCatching {
+            val planHtml = downloadHtml(URL_CANGVU_PLAN)
+            parseHtmlTables(planHtml, "Cảng vụ TP.HCM")
+        }.getOrDefault(emptyList())
+    }
+
+    private fun resolveUrl(base: String, rel: String): String {
+        return runCatching { URI(base).resolve(rel).toString() }.getOrDefault("")
     }
 
     private fun downloadHtml(url: String): String {
@@ -100,9 +131,12 @@ object ShipRepository {
     private fun detectSectionType(text: String): String? {
         val t = text.lowercase(Locale("vi", "VN"))
         return when {
-            t.contains("tàu rời") || t.contains("tàu ra") || t.contains("rời cảng") || t.contains("xuất bến") -> "out"
-            t.contains("tàu dời") || t.contains("di chuyển") || t.contains("dời cầu") || t.contains("chuyển vị trí") -> "move"
-            t.contains("tàu vào") || t.contains("đến cảng") || t.contains("vào cầu") -> "in"
+            t.contains("tàu rời") || t.contains("tàu ra") || t.contains("rời cảng") ||
+                t.contains("xuất bến") || t.contains("tàu đi") || t.contains("rời cầu") -> "out"
+            t.contains("tàu dời") || t.contains("dời tại cảng") || t.contains("di chuyển") ||
+                t.contains("dời cầu") || t.contains("chuyển vị trí") || t.contains("chuyển cầu") -> "move"
+            t.contains("tàu vào") || t.contains("đến cảng") || t.contains("vào cầu") ||
+                t.contains("tàu đến") -> "in"
             else -> null
         }
     }
@@ -129,69 +163,101 @@ object ShipRepository {
         return null
     }
 
-    private fun parseHtmlTables(html: String, sourceName: String): List<JSONObject> {
+    private fun extractExpandedHeaders(tr: Element): List<String> {
+        val out = mutableListOf<String>()
+        val cellEls = tr.select("th, td")
+        for ((index, el) in cellEls.withIndex()) {
+            val txt = el.text().replace(Regex("\\s+"), " ").trim()
+            val span = el.attr("colspan").toIntOrNull()?.coerceIn(1, 5) ?: 1
+            if (span == 2 && index == 0 && txt.lowercase(Locale("vi", "VN")).contains("tàu")) {
+                out.add("STT")
+                out.add(txt)
+            } else {
+                repeat(span) { out.add(txt) }
+            }
+        }
+        return out
+    }
+
+    fun parseHtmlTables(html: String, sourceName: String): List<JSONObject> {
         val doc = Jsoup.parse(html)
         val result = mutableListOf<JSONObject>()
+        val seen = HashSet<String>()
 
-        val tables = doc.select("table")
-        for (table in tables) {
+        for (table in doc.select("table")) {
             val rows = table.select("tr")
             if (rows.size < 2) continue
 
-            val tableType = findContextTypeForTable(table)
-            var currentType = tableType ?: "in"
+            var currentType = findContextTypeForTable(table) ?: "in"
             var headers = listOf<String>()
 
             for ((idx, tr) in rows.withIndex()) {
-                val cells = tr.select("th, td").map { it.text().replace(Regex("\\s+"), " ").trim() }
-                if (cells.isEmpty() || cells.all { it.isEmpty() }) continue
+                val rawCells = tr.select("th, td").map { it.text().replace(Regex("\\s+"), " ").trim() }
+                if (rawCells.isEmpty() || rawCells.all { it.isEmpty() }) continue
 
-                if (cells.size <= 2) {
-                    detectSectionType(cells.joinToString(" "))?.let { currentType = it }
+                val rowJoined = rawCells.joinToString(" ").lowercase(Locale("vi", "VN"))
+
+                if (rawCells.size <= 2) {
+                    detectSectionType(rowJoined)?.let { currentType = it }
                     continue
                 }
 
-                val rowJoined = cells.joinToString(" ").lowercase(Locale("vi", "VN"))
                 val isHeader = idx == 0 ||
-                    tr.select("th").size >= 3 ||
-                    (rowJoined.contains("tên tàu") && (rowJoined.contains("stt") || rowJoined.contains("thời gian") || rowJoined.contains("loa")))
+                    tr.select("th").size >= 2 ||
+                    rowJoined.contains("tên tàu") ||
+                    rowJoined.contains("tàu vào cảng") ||
+                    rowJoined.contains("tàu rời cảng") ||
+                    rowJoined.contains("tàu dời") ||
+                    (rowJoined.contains("grt") && (rowJoined.contains("cầu bến") || rowJoined.contains("dài")))
 
                 if (isHeader) {
-                    headers = cells
+                    detectSectionType(rowJoined)?.let { currentType = it }
+                    headers = extractExpandedHeaders(tr)
                     continue
                 }
 
-                if (cells.size < 3) continue
+                if (rawCells.size < 3) continue
+
+                val hasSttFirst = rawCells[0].matches(Regex("^\\d+\\.?$"))
+                val alignedHeaders = if (hasSttFirst && headers.size == rawCells.size - 1) {
+                    listOf("STT") + headers
+                } else {
+                    headers
+                }
 
                 val rowType = detectSectionType(rowJoined) ?: currentType
                 val detailMap = JSONObject()
-                for (i in cells.indices) {
-                    val key = if (i < headers.size && headers[i].isNotBlank()) headers[i] else "Cột ${i + 1}"
-                    if (cells[i].isNotBlank()) {
-                        detailMap.put(key, cells[i])
+                for (i in rawCells.indices) {
+                    val key = if (i < alignedHeaders.size && alignedHeaders[i].isNotBlank()) alignedHeaders[i] else "Cột ${i + 1}"
+                    if (rawCells[i].isNotBlank()) {
+                        detailMap.put(key, rawCells[i])
                     }
                 }
 
-                val name = pickField(headers, cells, listOf("tên tàu", "tàu", "vessel", "ship"))
-                    ?: if (cells.size > 1 && cells[0].matches(Regex("^\\d+\\.?$"))) cells[1] else cells[0]
+                val name = pickField(alignedHeaders, rawCells, listOf("tên tàu", "tàu vào", "tàu rời", "tàu dời", "tàu", "vessel", "ship"))
+                    ?: if (hasSttFirst && rawCells.size > 1) rawCells[1] else rawCells[0]
 
-                if (name.isBlank() || name.equals("tổng", ignoreCase = true)) continue
+                if (name.isBlank() || name.equals("tổng", ignoreCase = true) || name.matches(Regex("^\\d+$"))) continue
 
-                val time = pickField(headers, cells, listOf("giờ", "thời gian", "pob", "eta", "etd", "ngày"))
-                    ?: cells.firstOrNull { Regex("\\d{1,2}[:h]\\d{2}").containsMatchIn(it) } ?: ""
+                val time = pickField(alignedHeaders, rawCells, listOf("t.g", "tg", "giờ", "thời gian", "pob", "eta", "etd", "ngày"))
+                    ?: rawCells.firstOrNull { Regex("\\d{1,2}[:h]\\d{2}").containsMatchIn(it) } ?: ""
 
                 val route = listOfNotNull(
-                    pickField(headers, cells, listOf("từ", "vị trí", "cầu bến", "bến", "from")),
-                    pickField(headers, cells, listOf("đến", "vào cầu", "tới", "to"))
+                    pickField(alignedHeaders, rawCells, listOf("cầu bến", "từ", "vị trí", "cầu", "bến", "from")),
+                    pickField(alignedHeaders, rawCells, listOf("đến", "vào cầu", "tới", "to"))
                 ).distinct().joinToString(" → ")
 
                 val spec = listOfNotNull(
-                    pickField(headers, cells, listOf("loa", "dài"))?.let { "LOA: $it" },
-                    pickField(headers, cells, listOf("mớn", "draft", "dwt"))?.let { "Mớn: $it" },
-                    pickField(headers, cells, listOf("grt", "gt"))?.let { "GRT: $it" }
+                    pickField(alignedHeaders, rawCells, listOf("dài", "loa"))?.let { "Dài: $it" },
+                    pickField(alignedHeaders, rawCells, listOf("m'n", "mớn", "mon", "draft"))?.let { "Mớn: $it" },
+                    pickField(alignedHeaders, rawCells, listOf("grt", "gt"))?.let { "GRT: $it" },
+                    pickField(alignedHeaders, rawCells, listOf("cano"))?.let { "Cano: $it" }
                 ).joinToString(" • ")
 
-                val obj = JSONObject().apply {
+                val dedupKey = "$sourceName|$rowType|$name|$time|$route"
+                if (!seen.add(dedupKey)) continue
+
+                result.add(JSONObject().apply {
                     put("source", sourceName)
                     put("type", rowType)
                     put("name", name)
@@ -199,8 +265,7 @@ object ShipRepository {
                     put("route", route)
                     put("spec", spec)
                     put("details", detailMap)
-                }
-                result.add(obj)
+                })
             }
         }
         return result
