@@ -1,0 +1,131 @@
+name: Build & Publish OTA APK - Lich Tau TPHCM
+
+on:
+  push:
+    branches: [ main, master ]
+    paths-ignore:
+      - 'ota/version.json'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Generate Deterministic OTA Keystore
+        run: |
+          cat << 'EOF' > /tmp/key.pem
+          -----BEGIN RSA PRIVATE KEY-----
+          MIIEpAIBAAKCAQEAthEJNwC8Fhpq61PBGOH/aQaLOmBrd30RCh7xF2AwIbvdGcXa
+          KG84KoM73MTW3dQq0pwnI0MYYVFIv9KCVJfNdwSPsel2It44lP4nsoPQZg0XJoOP
+          Nf/MPoYukiN1JdO6Ju5ncW1l3OwtAK+6wZ0AKUj042bWObv0QVtAd2XhmVPZBL9n
+          ylONA7dXHM5M0aVrf9RY9pTkvCNAXVzLss7MLdrPDqBWeurWrqCopnXvXxtnEhzS
+          hm15RQ5nggivQgJYvc713Ww4pbBTb6QJnDYjOB9LSqG4JWt4Y6oylQPDbHLJzgHJ
+          WaNRWWzuZRN7vt0ytI+GcQNF0Ss55g0Qdwb42QIDAQABAoIBACLg8p354w5s8yyv
+          998XdIGfQk7lp9DVQc1pjhBHWhEsVzgXwipa3CywxWgOwYbvnWCJj6nesa37D2/I
+          GTWxeygg1JJlwj79yWMpqVs2i1bxjQzQyT+0CGG1/Pf8GPYtMI1CwMhnB8uh5yEp
+          iSKMPDqsglWKHuIikrFulNQKzYQ8yycW4r8R0sD7IVKLwryx65j0/C4YaGjzyE7U
+          hzlYZxWyXRAK1noXJNKgVQaZctzh/yK2gM+d1s5tjhIfgIHVFN4dhCGhLZbzrkjb
+          CHU3AT5AYKWFrz25GZ1zd/QyXhPTf9K0e3882VHm1Vri9MpxXS2FrV3rVdLB8com
+          tQ5q+Q0CgYEA/NA7H908tOyeOHcvor3qiuBnrY1xEA24bvFDuHGGABxJSxy4ucWr
+          pjd4tOiidnNkHW/tWDPpb2KhdOspbXwiJFroSo8lgh9X3hsF4dOTq/2A4L8ZRDzp
+          CBrY4m1/D8Sgs7XCf8NGfwVsV44BfaAs0aQWM6sK8+vo0E/u9homwvsCgYEAuFyF
+          jGsCDLN+dAcVaV6RvohfIKxvsVZt5EVRqDqf1aEwPP+2Ayuua4pxLkNU+2Q0e8yv
+          qS0/3YKAl/tDHZ052K/tfrBY4FJ8zzMxD52+kxjmqToRLKgCEyvSKUbkeCca/RzJ
+          u7zkpnlFyeH5BWlVq6eB+JhnXuHb5jrxR+mByzsCgYEApaTZ2Frgt7qBQIX3FC5T
+          SoMV60TNW7NhsG8r6+GV5uShsTE0Z6P4f4PA9uel6u5YHmGDpVL+FBkPqMeb8Txw
+          MlnN8WwxKzzWGZSjGf/CteH3W0pah7dRCBpvGIydv/sZQCZLNeMAgaFQB13n5CPa
+          udFFKr1bA88CT9rPuzgPRZkCgYABb/8+lAsFDFU9FF0PYERkpu2O9Kk+Sb07nWrA
+          lAxw/vvATgIeTjXi8sZlJPNBrotWN8da21Z3JLBZ/wSL85Di5qREa52Vyi7c8ro8
+          M++rd/M8eI5vubOicKIH3lyjrzJfrNzJ0PQ7dBCePVvStfqMBxdVV+Lec4Ziai09
+          cU2oxwKBgQCISB0EL9oTz3795Yq4SzCHbBbL4XMEvAzMgg1fYjpR3ze5WSdR5CUo
+          c5Mz0p31iXRUePKSHXvf2ZmCakVH59O/5tjQ/NF38RdwaIMhh3Y5s9uqmD/DluoC
+          xiSxET2/yCF057ze+68SNEAP/c7VwKQUS9EZWtVPpd9D+vvOtfvcYQ==
+          -----END RSA PRIVATE KEY-----
+          EOF
+          cat << 'EOF' > /tmp/cert.pem
+          -----BEGIN CERTIFICATE-----
+          MIIC8DCCAdigAwIBAgICA+kwDQYJKoZIhvcNAQELBQAwOjELMAkGA1UEBhMCVk4x
+          FDASBgNVBAoMC1RoYW5oRHV5MmsyMRUwEwYDVQQDDAxMaWNoVGF1VFBIQ00wIBcN
+          MjYwMTAxMDAwMDAwWhgPMjA1NTEyMjUwMDAwMDBaMDoxCzAJBgNVBAYTAlZOMRQw
+          EgYDVQQKDAtUaGFuaER1eTJrMjEVMBMGA1UEAwwMTGljaFRhdVRQSENNMIIBIjAN
+          BgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAthEJNwC8Fhpq61PBGOH/aQaLOmBr
+          d30RCh7xF2AwIbvdGcXaKG84KoM73MTW3dQq0pwnI0MYYVFIv9KCVJfNdwSPsel2
+          It44lP4nsoPQZg0XJoOPNf/MPoYukiN1JdO6Ju5ncW1l3OwtAK+6wZ0AKUj042bW
+          Obv0QVtAd2XhmVPZBL9nylONA7dXHM5M0aVrf9RY9pTkvCNAXVzLss7MLdrPDqBW
+          eurWrqCopnXvXxtnEhzShm15RQ5nggivQgJYvc713Ww4pbBTb6QJnDYjOB9LSqG4
+          JWt4Y6oylQPDbHLJzgHJWaNRWWzuZRN7vt0ytI+GcQNF0Ss55g0Qdwb42QIDAQAB
+          MA0GCSqGSIb3DQEBCwUAA4IBAQCls4jiDbIt+Lquad3nbh9ZAtV1S9LdEhWGOao7
+          Gfaf8iwQmrs67CIL3qhbzwKligWwsrShDMKl73Nl92QlT9NQZbDPZqzNZqTama2a
+          ScZyi2gVHVPcaoQlO8zOPj9mgpiXQ/hGmQyg5vGDj5CpkoE7bMfx16Pilu5KkVIa
+          Ll7dZYrfAMpL088JaMI9YrReOInHpBsonJ2DT8oyTEjBTJwTpswPGtJeZ/1eBOKV
+          v/RZhpnzh4e0FBxVemhen6v5xxoxQ/MDHjPsyaCOLxtpqWw0/+f9jfvbXgI489fw
+          zR8JZVwlEXQU5pMNjxIbUJq/y7TaBKrPGWq6wXghUJNJBVo+
+          -----END CERTIFICATE-----
+          EOF
+          openssl pkcs12 -export -in /tmp/cert.pem -inkey /tmp/key.pem -out app/ota-signing.p12 -name lichtau -passout pass:lichtau2026
+
+      - name: Read Version Info
+        id: ver
+        run: |
+          VCODE=$(grep -oP 'versionCode\s*=\s*\K[0-9]+' app/build.gradle.kts)
+          VNAME=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts)
+          echo "version_code=$VCODE" >> $GITHUB_OUTPUT
+          echo "version_name=$VNAME" >> $GITHUB_OUTPUT
+
+      - name: Build Signed Release APK
+        run: gradle assembleRelease --no-daemon
+
+      - name: Rename APK
+        run: cp app/build/outputs/apk/release/app-release.apk LichTauTPHCM-v${{ steps.ver.outputs.version_name }}.apk
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LichTauTPHCM-v${{ steps.ver.outputs.version_name }}
+          path: LichTauTPHCM-v${{ steps.ver.outputs.version_name }}.apk
+
+      - name: Publish GitHub Release for OTA
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.version_name }}
+          name: Lịch Tàu TP.HCM v${{ steps.ver.outputs.version_name }}
+          body: "Bản cập nhật OTA tự động (Build ${{ steps.ver.outputs.version_code }})"
+          files: LichTauTPHCM-v${{ steps.ver.outputs.version_name }}.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Update ota/version.json
+        run: |
+          mkdir -p ota
+          APK_URL="https://github.com/${{ github.repository }}/releases/download/v${{ steps.ver.outputs.version_name }}/LichTauTPHCM-v${{ steps.ver.outputs.version_name }}.apk"
+          cat << EOF > ota/version.json
+          {
+            "versionCode": ${{ steps.ver.outputs.version_code }},
+            "versionName": "${{ steps.ver.outputs.version_name }}",
+            "apkUrl": "$APK_URL",
+            "releaseNotes": "Phiên bản v${{ steps.ver.outputs.version_name }} (Build ${{ steps.ver.outputs.version_code }}): Đồng bộ trực tiếp Cảng vụ & Hoa tiêu, hỗ trợ OTA tự động."
+          }
+          EOF
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add ota/version.json
+          git diff --staged --quiet || git commit -m "chore(ota): update version.json to v${{ steps.ver.outputs.version_name }} [skip ci]"
+          git push
+          
