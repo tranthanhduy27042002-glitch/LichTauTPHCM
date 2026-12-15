@@ -512,8 +512,7 @@ class MainActivity : AppCompatActivity() {
         if (filtered.isEmpty()) {
             shipListBox.addView(TextView(this).apply {
                 text = if (isSyncing) "Đang tải dữ liệu trực tiếp từ Hoa tiêu & Cảng vụ..."
-                else "Không có lượt tàu phù hợp.
-Nhấn ↻ Đồng bộ để tải lại dữ liệu mới nhất."
+                else "Không có lượt tàu phù hợp.\nNhấn ↻ Đồng bộ để tải lại dữ liệu mới nhất."
                 textSize = 13f; setTextColor(colMuted); gravity = Gravity.CENTER
                 setPadding(dp(16), dp(28), dp(16), dp(28))
             })
@@ -558,8 +557,7 @@ Nhấn ↻ Đồng bộ để tải lại dữ liệu mới nhất."
             ship.optString("route").takeIf { it.isNotBlank() }?.let { "⚓ $it" },
             ship.optString("spec").takeIf { it.isNotBlank() }?.let { "📏 $it" },
             ship.optString("source").takeIf { it.isNotBlank() }?.let { "📡 $it" }
-        ).joinToString("
-")
+        ).joinToString("\n")
 
         inner.addView(TextView(this).apply {
             text = meta; textSize = 12f; setTextColor(colMuted)
@@ -581,12 +579,10 @@ Nhấn ↻ Đồng bộ để tải lại dữ liệu mới nhất."
         }
         AlertDialog.Builder(this)
             .setTitle(name)
-            .setMessage(if (lines.isEmpty()) "Không có thêm chi tiết." else lines.joinToString("
-"))
+            .setMessage(if (lines.isEmpty()) "Không có thêm chi tiết." else lines.joinToString("\n"))
             .setPositiveButton("📋 Sao chép gửi Zalo") { _, _ ->
                 (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
-                    .setPrimaryClip(ClipData.newPlainText("LichTau", copy.joinToString("
-")))
+                    .setPrimaryClip(ClipData.newPlainText("LichTau", copy.joinToString("\n")))
                 Toast.makeText(this, "Đã sao chép thông tin tàu", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("Đóng", null)
@@ -612,8 +608,7 @@ Nhấn ↻ Đồng bộ để tải lại dữ liệu mới nhất."
         val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(12), dp(18), dp(8)) }
         box.addView(TextView(this).apply {
-            text = "Phiên bản: v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})
-Người phát triển: by ThanhDuy2k2"
+            text = "Phiên bản: v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\nNgười phát triển: by ThanhDuy2k2"
             textSize = 13f; setPadding(0, 0, 0, dp(10))
         })
         box.addView(TextView(this).apply { text = "Kho GitHub OTA (owner/repo):"; textSize = 12f })
@@ -622,8 +617,7 @@ Người phát triển: by ThanhDuy2k2"
             isSingleLine = true; textSize = 13f
         }
         val otaTv = TextView(this).apply {
-            text = if (otaUrl.isNotBlank()) "Đã có bản mới: $otaLabel
-$otaNotes"
+            text = if (otaUrl.isNotBlank()) "Đã có bản mới: $otaLabel\n$otaNotes"
             else "Nhấn Kiểm tra để xem bản cập nhật trên GitHub Releases."
             textSize = 12f; setPadding(0, dp(10), 0, dp(8))
         }
@@ -661,8 +655,7 @@ $otaNotes"
                             otaLabel = "v${res.optString("remoteVersionName")} (${res.optInt("remoteVersionCode")})"
                             otaNotes = res.optString("releaseNotes", "")
                             otaBannerTv.text = "Có bản mới $otaLabel"; otaBanner.visibility = View.VISIBLE
-                            otaTv.text = "✅ Có bản mới: $otaLabel
-$otaNotes"; dlBtn.visibility = View.VISIBLE
+                            otaTv.text = "✅ Có bản mới: $otaLabel\n$otaNotes"; dlBtn.visibility = View.VISIBLE
                         } else {
                             otaTv.text = "✔️ Đang dùng bản mới nhất v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})."
                         }
