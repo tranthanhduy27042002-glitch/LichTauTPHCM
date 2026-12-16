@@ -692,7 +692,7 @@ object ShipRepository {
             if (cvMin in 0..1439 && htMin in 0..1439) {
                 val linearDiff = abs(cvMin - htMin)
                 val circularDiff = minOf(linearDiff, 1440 - linearDiff)
-                if (circularDiff >= 60) {
+                if (circularDiff >= 30) {
                     isRescheduled = true
                     oldTime = cvTime
                     val span = resolveRescheduleDates(cv.optString("dateKey"), cvTime, htTime)
@@ -3060,10 +3060,28 @@ object ShipRepository {
                 val isCancelled = gridRow.rowStruck ||
                     gridRow.struckCols.contains(effectiveNameIdx) ||
                     rules.cancelKeywords.any { notesText.contains(it) }
-                val isRescheduled = !isCancelled && (
-                    timeInfo.rescheduled ||
-                        rules.rescheduleKeywords.any { notesText.contains(it) }
-                    )
+                val rawNoteCell = pickField(alignedHeaders, rawCells, listOf("ghi chú", "trạng thái", "tình trạng", "diễn giải", "note", "remark", "status")) ?: ""
+                val noteHasReschedKw = rules.rescheduleKeywords.any { notesText.contains(it) }
+                var finalTimeStr = time
+                var finalOldTimeStr = timeInfo.oldTime
+                var finalOldDateStr = timeInfo.oldDateKey
+                var finalNewDateStr = timeInfo.newDateKey
+                val isRescheduled = !isCancelled && (timeInfo.rescheduled || noteHasReschedKw)
+
+                if (isRescheduled && finalOldTimeStr.isBlank() && rawNoteCell.isNotBlank()) {
+                    val noteTimes = timeRegex.findAll(rawNoteCell)
+                        .map { "${it.groupValues[1].padStart(2, '0')}:${it.groupValues[2]}" }
+                        .toList()
+                    val noteNewTime = noteTimes.lastOrNull()
+                    if (noteNewTime != null && finalTimeStr.isNotBlank() && noteNewTime != finalTimeStr) {
+                        finalOldTimeStr = finalTimeStr
+                        finalTimeStr = noteNewTime
+                        val span = resolveRescheduleDates(finalDateKey, finalOldTimeStr, finalTimeStr)
+                        finalOldDateStr = span.oldDateKey
+                        finalNewDateStr = span.newDateKey
+                    }
+                }
+                val finalSortMin = extractSortMinutes(finalTimeStr)
 
                 val item = JSONObject().apply {
                     put("source", sourceName)
@@ -3076,13 +3094,13 @@ object ShipRepository {
                     put("type", finalType)
                     put("typeExplicit", explicitType != null)
                     put("name", name)
-                    put("time", time)
-                    put("oldTime", timeInfo.oldTime)
-                    put("oldDateKey", timeInfo.oldDateKey)
-                    put("newDateKey", timeInfo.newDateKey)
+                    put("time", finalTimeStr)
+                    put("oldTime", finalOldTimeStr)
+                    put("oldDateKey", finalOldDateStr)
+                    put("newDateKey", finalNewDateStr)
                     put("isRescheduled", isRescheduled)
                     put("isCancelled", isCancelled)
-                    put("sortMinutes", sortMinutes)
+                    put("sortMinutes", finalSortMin)
                     put("route", route)
                     put("loa", dims.loa)
                     put("draft", dims.draft)

@@ -216,8 +216,6 @@ object PilotcoRepository {
             )
             .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
             .header("Accept-Language", "vi-VN,vi;q=0.9,en-US;q=0.8")
-            .header("Cache-Control", "no-cache, no-store, must-revalidate")
-            .header("Pragma", "no-cache")
             .build()
 
         ShipRepository.sharedClient.newCall(req).execute().use { resp ->
@@ -304,6 +302,7 @@ object PilotcoRepository {
         val keptSummary = mutableListOf<String>()
         val skippedSummary = mutableListOf<String>()
 
+        val anyVisibleTable = scannedTables.any { !it.inHiddenPane }
         val completedTodayTypes = HashSet<String>()
         var seenPastDateTable = false
         var lastConfirmedTableDate: String? = null
@@ -317,8 +316,8 @@ object PilotcoRepository {
             val directSignal = domRowDate ?: st.explicitDate ?: st.inheritedRunningDate
             val typeTag = when (tableType) { "out" -> "Rời"; "move" -> "Dời"; "in" -> "Vào"; else -> "?" }
 
-            // GATE 1: Hidden / inactive pane without an explicitly confirmed allowed date -> DROP!
-            if (st.inHiddenPane && (directSignal == null || !allowedDates.contains(directSignal))) {
+            // GATE 1: Hidden / inactive pane without confirmed allowed date -> DROP (only when visible tables exist!)
+            if (anyVisibleTable && st.inHiddenPane && (directSignal == null || !allowedDates.contains(directSignal))) {
                 skippedSummary.add("ẩn:$typeTag")
                 continue
             }
@@ -434,7 +433,7 @@ object PilotcoRepository {
             if (tag == "script" || tag == "style" || tag == "noscript" || tag == "svg" || tag == "nav" || tag == "footer") {
                 return
             }
-            if (isSiteChromeOrTabBar(el)) return
+            if (isSiteChromeOrTabBar(el, contextWindow)) return
 
             val paneDate = paneDateMap[el] ?: insideDatedPaneDate
             val hiddenNow = insideHiddenPane || isElementHiddenOrInactivePane(el)
@@ -474,24 +473,45 @@ object PilotcoRepository {
                 return
             }
 
-            // Case 2: Non-ship element (could be a date heading, 1-row banner <table>, <font>, <td>, <h1..h6>, <div>, etc.)
+            // Case 2: Non-ship element (genuine schedule heading, 1-row banner <table>, <font>, <td>, <h1..h6>, etc.)
             val containsShipTable = el.select("table").any { it !== el && leafShipTables.containsKey(it) }
             if (!containsShipTable) {
-                val rawText = when (tag) {
-                    "input" -> el.attr("value").trim()
-                    "select" -> el.selectFirst("option[selected]")?.text()?.trim().orEmpty()
-                    else -> el.text().trim()
+                // Never treat navigation `<a href="http...">` or `<a href="/...">` archive links as the date heading of the table below!
+                val isNavLink = tag == "a" && el.attr("href").trim().let { h ->
+                    h.isNotBlank() && !h.startsWith("#") && !h.startsWith("javascript", ignoreCase = true)
                 }
-                if (rawText.length in 4..260) {
-                    val foundDate = singleDateOrNull(rawText, contextWindow)
-                    if (foundDate != null && effectivePaneDate == null) {
-                        runningDate = foundDate
+                if (!isNavLink) {
+                    val rawText = when (tag) {
+                        "input" -> el.attr("value").trim()
+                        "select" -> el.selectFirst("option[selected]")?.text()?.trim().orEmpty()
+                        else -> el.text().trim()
                     }
-                    detectMovementType(rawText)?.let { mt ->
-                        if (rawText.length <= 160) runningType = mt
+                    if (rawText.length in 4..240) {
+                        val lowRaw = rawText.lowercase(viLocale)
+                        val isScheduleContext = tag.startsWith("h") || tag == "caption" || tag == "strong" || tag == "b" ||
+                            tag == "font" || tag == "th" || tag == "td" || tag == "p" || tag == "div" || tag == "span" || tag == "button"
+                        val hasScheduleCue = lowRaw.contains("ngày") || lowRaw.contains("kế hoạch") ||
+                            lowRaw.contains("điều động") || lowRaw.contains("lịch") ||
+                            lowRaw.contains("tàu") || lowRaw.contains("hôm nay") ||
+                            lowRaw.contains("hôm qua") || lowRaw.contains("ngày mai")
+                        // Require FULL 4-digit-year date OR explicit schedule cue (never random short "1.12" / "10-12"!)
+                        val ds = extractDistinctDates(
+                            rawText,
+                            contextWindow,
+                            allowShortSlash = hasScheduleCue,
+                            allowCompactDigits = false
+                        )
+                        if (isScheduleContext && ds.size == 1 && effectivePaneDate == null) {
+                            // If no schedule cue, only accept if it's a compact date heading (<= 60 chars) on a heading/strong/caption tag
+                            if (hasScheduleCue || (rawText.length <= 60 && (tag.startsWith("h") || tag == "strong" || tag == "b" || tag == "caption" || tag == "font"))) {
+                                runningDate = ds.first()
+                            }
+                        }
+                        detectMovementType(rawText)?.let { mt ->
+                            if (rawText.length <= 140) runningType = mt
+                        }
                     }
                 }
-                // Do not recurse further if leaf text block had no nested ship table and already yielded a clear date
                 if (el.children().isEmpty()) return
             } else {
                 // Element wraps ship tables — still inspect its ownText() for a direct label before its children!
@@ -718,9 +738,29 @@ object PilotcoRepository {
             val isCancelled = gridRow.rowStruck ||
                 gridRow.struckCols.contains(effNameIdx) ||
                 rules.cancelKeywords.any { notesText.contains(it) }
-            val isRescheduled = !isCancelled && (
-                timeInfo.rescheduled || rules.rescheduleKeywords.any { notesText.contains(it) }
-                )
+            val rawNoteCell = pickCell(alignedHeaders, rawCells, listOf("ghi chú", "trạng thái", "tình trạng", "note", "remark")) ?: ""
+            val noteHasReschedKw = rules.rescheduleKeywords.any { notesText.contains(it) }
+            var finalTimeStr = timeInfo.time
+            var finalOldTimeStr = timeInfo.oldTime
+            var finalOldDateStr = timeInfo.oldDateKey
+            var finalNewDateStr = timeInfo.newDateKey
+            var isRescheduled = !isCancelled && (timeInfo.rescheduled || noteHasReschedKw)
+
+            // If Ghi chú mentions a reschedule keyword + a new HH:mm time, extract before -> after automatically!
+            if (isRescheduled && finalOldTimeStr.isBlank() && rawNoteCell.isNotBlank()) {
+                val noteTimeMatches = timeRegex.findAll(rawNoteCell)
+                    .map { "${it.groupValues[1].padStart(2, '0')}:${it.groupValues[2]}" }
+                    .toList()
+                val noteNewTime = noteTimeMatches.lastOrNull()
+                if (noteNewTime != null && finalTimeStr.isNotBlank() && noteNewTime != finalTimeStr) {
+                    finalOldTimeStr = finalTimeStr
+                    finalTimeStr = noteNewTime
+                    val span = ShipRepository.resolveRescheduleDates(finalDateKey, finalOldTimeStr, finalTimeStr)
+                    finalOldDateStr = span.oldDateKey
+                    finalNewDateStr = span.newDateKey
+                }
+            }
+            val finalSortMin = extractSortMinutes(finalTimeStr)
 
             val specParts = mutableListOf<String>()
             if (dims.loa.isNotEmpty()) specParts.add("Dài: ${dims.loa}")
@@ -745,13 +785,13 @@ object PilotcoRepository {
                 put("type", finalType)
                 put("typeExplicit", currentType != null)
                 put("name", cleanName)
-                put("time", timeInfo.time)
-                put("oldTime", timeInfo.oldTime)
-                put("oldDateKey", timeInfo.oldDateKey)
-                put("newDateKey", timeInfo.newDateKey)
+                put("time", finalTimeStr)
+                put("oldTime", finalOldTimeStr)
+                put("oldDateKey", finalOldDateStr)
+                put("newDateKey", finalNewDateStr)
                 put("isRescheduled", isRescheduled)
                 put("isCancelled", isCancelled)
-                put("sortMinutes", sortMin)
+                put("sortMinutes", finalSortMin)
                 put("route", route)
                 put("loa", dims.loa)
                 put("draft", dims.draft)
@@ -915,7 +955,9 @@ object PilotcoRepository {
         )
         for (a in attrs) {
             if (a.isBlank()) continue
-            singleDateOrNull(a, contextWindow, allowCompactDigits = true)?.let { return it }
+            // Strictly require FULL 4-digit year (e.g. 2026-12-16, 16/12/2026, 20261216) so CSS IDs like "col-12-12" NEVER match!
+            val ds = extractDistinctDates(a, contextWindow, allowShortSlash = false, allowCompactDigits = true)
+            if (ds.size == 1) return ds.first()
         }
         return null
     }
@@ -933,21 +975,46 @@ object PilotcoRepository {
         return if (allDates.size == 1) allDates.first() else null
     }
 
-    private fun isSiteChromeOrTabBar(el: Element): Boolean {
+    private fun isMultiDateSwitcherBar(el: Element, contextWindow: Set<String>): Boolean {
+        if (el.select("table").any { it !== el }) return false
+        val ch = el.children()
+        if (ch.size !in 2..12) return false
+        val allCompact = ch.all { c ->
+            val t = c.tagName().lowercase(Locale.US)
+            (t == "a" || t == "li" || t == "button" || t == "span" || t == "div") && c.text().trim().length <= 80
+        }
+        if (!allCompact) return false
+        val distinctDates = HashSet<String>()
+        for (c in ch) {
+            val ds = extractDistinctDates(c.text(), contextWindow, allowShortSlash = true)
+            if (ds.size == 1) distinctDates.add(ds.first())
+        }
+        return distinctDates.size >= 2
+    }
+
+    private fun isSiteChromeOrTabBar(el: Element, contextWindow: Set<String>): Boolean {
         val tag = el.tagName().lowercase(Locale.US)
         val cls = " ${el.className().lowercase(Locale.US)} "
+        val idLow = el.id().lowercase(Locale.US)
         val role = el.attr("role").lowercase(Locale.US)
+        if (tag == "aside") return true
         if (tag == "header") {
             val pTag = el.parent()?.tagName()?.lowercase(Locale.US).orEmpty()
             if (pTag == "body" || cls.contains(" site-header ") || cls.contains(" main-header ") || cls.contains(" top-header ")) {
                 return true
             }
         }
-        return role == "tablist" || role == "navigation" ||
+        if (role == "tablist" || role == "navigation" ||
             cls.contains(" nav-tabs ") || cls.contains(" nav-pills ") ||
             cls.contains(" tab-nav ") || cls.contains(" tablist ") ||
             cls.contains(" navbar ") || cls.contains(" pagination ") ||
-            cls.contains(" breadcrumb ")
+            cls.contains(" breadcrumb ") || cls.contains(" sidebar ") ||
+            cls.contains(" widget ") || cls.contains(" menu ") ||
+            idLow.contains("sidebar") || idLow.contains("menu")
+        ) {
+            return true
+        }
+        return isMultiDateSwitcherBar(el, contextWindow)
     }
 
     private fun isElementHiddenOrInactivePane(el: Element): Boolean {
