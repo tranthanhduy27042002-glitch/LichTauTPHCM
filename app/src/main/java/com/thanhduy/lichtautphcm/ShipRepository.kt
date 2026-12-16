@@ -357,7 +357,8 @@ object ShipRepository {
         var ancestor: Element? = table.parent()
         var depth = 0
         while (ancestor != null && depth < 6) {
-            val id = ancestor.id().trim()
+            val current = ancestor
+            val id = current.id().trim()
             if (id.isNotEmpty()) {
                 val fromId = extractDateKey(id)
                 if (fromId != null) return fromId
@@ -373,12 +374,12 @@ object ShipRepository {
                     }
                 }
             }
-            val dataDate = ancestor.attr("data-date").ifBlank { ancestor.attr("data-day") }
+            val dataDate = current.attr("data-date").ifBlank { current.attr("data-day") }
             if (dataDate.isNotBlank()) {
                 val d = extractDateKey(dataDate)
                 if (d != null) return d
             }
-            ancestor = ancestor.parent()
+            ancestor = current.parent()
             depth++
         }
 
