@@ -108,7 +108,6 @@ class MainActivity : AppCompatActivity() {
     private var isSyncing = false
     private var isProbingTomorrow = false
     private var tomorrowWebProbedDate = ""
-            pilotcoTomorrowWebProbedDate = ""
     private var pilotcoTomorrowWebProbedDate = ""
     private var syncUiState = SYNC_IDLE
     private var lastSyncMillis = 0L
