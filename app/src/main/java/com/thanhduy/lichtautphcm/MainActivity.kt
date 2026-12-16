@@ -62,7 +62,7 @@ class MainActivity : AppCompatActivity() {
 
     private companion object {
         const val PREFS = "lich_tau_prefs"
-        const val K_CACHE = "ship_cache_v16"
+        const val K_CACHE = "ship_cache_v17"
         const val K_TIME_HIST = "ship_time_hist_v1"
         const val K_LAST_OTA_CHECK = "last_ota_check_ms"
         const val K_REPO = "ota_repo_v1"
@@ -776,7 +776,7 @@ class MainActivity : AppCompatActivity() {
         val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         // Clean up any legacy cache keys so old yesterday Hoa tiêu data is completely wiped
         val ed = prefs.edit()
-        for (v in 1..15) ed.remove("ship_cache_v$v")
+        for (v in 1..16) ed.remove("ship_cache_v$v")
         ed.apply()
 
         val raw = prefs.getString(K_CACHE, null)
@@ -1822,7 +1822,7 @@ class MainActivity : AppCompatActivity() {
 
         val details = ship.optJSONObject("details") ?: JSONObject()
         val displayRows = mutableListOf<Pair<String, String>>()
-        val skipKeys = setOf("stt", "tt", "no", "tên tàu", "tàu vào cảng", "tàu rời cảng", "tàu dời tại cảng")
+        val skipKeys = setOf("stt", "tt", "no", "no.", "n.", "n", "tên tàu", "tàu vào cảng", "tàu rời cảng", "tàu dời tại cảng")
 
         val keys = details.keys()
         while (keys.hasNext()) {

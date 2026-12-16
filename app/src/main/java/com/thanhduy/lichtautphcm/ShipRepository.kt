@@ -2009,13 +2009,38 @@ object ShipRepository {
                     }
                 }
 
-                // 3. Nearest ancestor attribute, ownText, or direct section header
+                // 3. Table's own banner / first header row date (most specific to this table)
+                if (directDate == null) {
+                    for (rIdx in 0 until minOf(2, rows.size)) {
+                        val rTxt = rows[rIdx].text().trim()
+                        if (rTxt.length in 5..220) {
+                            val ds = extractAllDistinctDates(rTxt, contextWindow)
+                            if (ds.size == 1) {
+                                directDate = ds.first()
+                                break
+                            }
+                        }
+                    }
+                }
+
+                // 4. Consume NEW date heading that appeared specifically between the previous table and this table!
+                //    MUST run BEFORE ancestor scan so a local `15/12` heading always overrides an outer page `<h1>16/12</h1>`!
+                if (directDate == null && pendingHeadingDate != null) {
+                    directDate = pendingHeadingDate
+                }
+                pendingHeadingDate = null
+
+                // 5. Nearest SINGLE-DAY ancestor attribute/header ONLY (strictly skip multi-day containers wrapping 16/12 + 15/12!)
                 if (directDate == null) {
                     var anc: Element? = el.parent()
                     var d = 0
                     while (anc != null && d < 5) {
                         val cur = anc
                         if (cur.tagName().equals("body", ignoreCase = true)) break
+                        // If this ancestor wraps multiple distinct dates (e.g. both 16/12 and 15/12), STOP walking up!
+                        val ancDates = extractAllDistinctDates(cur.text(), contextWindow)
+                        if (ancDates.size > 1) break
+
                         val dataDate = cur.attr("data-date").ifBlank { cur.attr("data-day") }
                         if (dataDate.isNotBlank()) {
                             val ds = extractAllDistinctDates(dataDate, contextWindow)
@@ -2044,25 +2069,6 @@ object ShipRepository {
                         d++
                     }
                 }
-
-                // 4. Table's own banner / first header row date
-                for (rIdx in 0 until minOf(2, rows.size)) {
-                    val rTxt = rows[rIdx].text().trim()
-                    if (rTxt.length in 5..220) {
-                        val ds = extractAllDistinctDates(rTxt, contextWindow)
-                        if (ds.size == 1) {
-                            directDate = ds.first()
-                            break
-                        }
-                    }
-                }
-
-                // 5. Consume NEW date heading that appeared specifically between the previous table and this table!
-                if (directDate == null && pendingHeadingDate != null) {
-                    directDate = pendingHeadingDate
-                }
-                // Consume pendingHeadingDate so subsequent sibling tables only inherit via lastTableEffectiveDate!
-                pendingHeadingDate = null
 
                 if (directDate != null) {
                     result[el] = directDate
@@ -2575,7 +2581,7 @@ object ShipRepository {
             if (nonEmpty.isEmpty()) continue
             val rowJoined = nonEmpty.joinToString(" ").lowercase(viLocale)
 
-            if (nonEmpty.size <= 2 && gridRow.carriedCols.isEmpty()) {
+            if ((gridRow.physicalCellCount <= 2 || nonEmpty.distinct().size <= 2) && gridRow.carriedCols.isEmpty()) {
                 lastWasHeader = false
                 continue
             }
@@ -2619,6 +2625,23 @@ object ShipRepository {
             }
         }
         return if (bestDate != null && bestCount.toDouble() / totalDatedRows.toDouble() >= 0.65) bestDate else null
+    }
+
+    /**
+     * Detects a table's movement type ("in" / "out" / "move") from its own top header rows
+     * (critical for Pilotco South where "Tàu vào cảng" / "Tàu rời cảng" / "Tàu dời tại cảng" is inside `<th>`, not above `<table>`).
+     */
+    private fun detectTypeFromTableHeaderRows(gridRows: List<GridRow>): String? {
+        val lim = minOf(3, gridRows.size)
+        for (i in 0 until lim) {
+            val row = gridRows[i]
+            val nonEmpty = row.cells.filter { it.isNotBlank() }
+            if (nonEmpty.isEmpty()) continue
+            val joined = nonEmpty.joinToString(" ")
+            detectSectionType(joined)?.let { return it }
+            detectTypeFromHeaders(nonEmpty)?.let { return it }
+        }
+        return null
     }
 
     fun parseHtmlTables(
@@ -2675,17 +2698,20 @@ object ShipRepository {
             if (gridRows.size < 2) continue
 
             val tableContextType = findContextTypeForTable(doc, table)
-            var currentType: String? = tableContextType
+            val tableHeaderType = detectTypeFromTableHeaderRows(gridRows)
+            val effectiveTableType = tableContextType ?: tableHeaderType
+            var currentType: String? = effectiveTableType
 
+            // Use ONLY direct table/pane/new-heading dates from resolveTableContextDates (NEVER walk up past sibling tables to page header 16/12!)
             val explicitContextDate = if (preferDefaultDate) {
                 null
             } else {
-                tableDateMap[table] ?: findContextDateForTable(doc, table, contextWindow)
+                tableDateMap[table]
             }
             val dominantRowDate = if (preferDefaultDate) {
                 null
             } else {
-                detectDominantRowDateInTable(gridRows, contextWindow, tableContextType ?: "in")
+                detectDominantRowDateInTable(gridRows, contextWindow, effectiveTableType ?: "in")
             }
 
             val resolvedTableSignal = dominantRowDate ?: explicitContextDate
@@ -2707,9 +2733,8 @@ object ShipRepository {
                     lastTableEffectiveDate = resolvedTableSignal
                     continue
                 } else {
-                    val tType = tableContextType
-                    val cycleRestarted = tType != null && emittedTodayTypesOnPilotco.contains(tType) &&
-                        emittedTodayTypesOnPilotco.size >= 2 && !pageMentionsTomorrow
+                    val tType = effectiveTableType
+                    val cycleRestarted = tType != null && emittedTodayTypesOnPilotco.contains(tType) && !pageMentionsTomorrow
                     if (inTrailingYesterdayCycle || cycleRestarted) {
                         inTrailingYesterdayCycle = true
                         lastTableEffectiveDate = yesterdayKey
@@ -2736,22 +2761,33 @@ object ShipRepository {
             var lastRowWasHeader = false
             var skipCurrentTable = false
             var lastShipInTable: JSONObject? = null
+            var lastSttNumInSection = 0
 
             for ((idx, gridRow) in gridRows.withIndex()) {
                 val rawCells = gridRow.cells
                 val nonEmptyCells = rawCells.filter { it.isNotBlank() }
                 if (nonEmptyCells.isEmpty()) continue
 
-                val rowJoined = nonEmptyCells.joinToString(" ").lowercase(viLocale)
+                val distinctNonEmpty = nonEmptyCells.distinct()
+                val rowJoined = distinctNonEmpty.joinToString(" ").lowercase(viLocale)
 
-                if (nonEmptyCells.size <= 2 && gridRow.carriedCols.isEmpty()) {
+                // Catch BOTH narrow rows AND full-width `<td colspan="9">Ngày 15/12/2026</td>` divider rows!
+                if ((gridRow.physicalCellCount <= 2 || distinctNonEmpty.size <= 2) && gridRow.carriedCols.isEmpty()) {
                     detectSectionType(rowJoined)?.let {
                         currentType = it
                         lastShipInTable = null
+                        lastSttNumInSection = 0
                     }
-                    extractDateKey(rowJoined, contextWindow, allowShortDate = true)?.let {
-                        currentDate = it
-                        if (!preferDefaultDate) lastTableEffectiveDate = it
+                    val divDates = extractAllDistinctDates(rowJoined, contextWindow)
+                    if (divDates.size == 1) {
+                        val dk = divDates.first()
+                        currentDate = dk
+                        lastSttNumInSection = 0
+                        if (!preferDefaultDate) {
+                            lastTableEffectiveDate = dk
+                            if (isPilotcoSource && dk < todayKey) inTrailingYesterdayCycle = true
+                            else if (isPilotcoSource && dk >= todayKey) inTrailingYesterdayCycle = false
+                        }
                     }
                     lastRowWasHeader = false
                     continue
@@ -2771,13 +2807,21 @@ object ShipRepository {
                     )
 
                 if (isHeader) {
-                    detectSectionType(rowJoined)?.let {
-                        currentType = it
+                    detectSectionType(rowJoined)?.let { newSecType ->
+                        if (newSecType != currentType) lastSttNumInSection = 0
+                        currentType = newSecType
                         lastShipInTable = null
                     }
-                    extractDateKey(rowJoined, contextWindow, allowShortDate = true)?.let {
-                        currentDate = it
-                        if (!preferDefaultDate) lastTableEffectiveDate = it
+                    val hdrDates = extractAllDistinctDates(rowJoined, contextWindow)
+                    if (hdrDates.size == 1) {
+                        val dk = hdrDates.first()
+                        currentDate = dk
+                        lastSttNumInSection = 0
+                        if (!preferDefaultDate) {
+                            lastTableEffectiveDate = dk
+                            if (isPilotcoSource && dk < todayKey) inTrailingYesterdayCycle = true
+                            else if (isPilotcoSource && dk >= todayKey) inTrailingYesterdayCycle = false
+                        }
                     }
                     headers = if (lastRowWasHeader && rawCells.size < headers.size) {
                         mergeSubHeaders(headers, rawCells)
@@ -2908,6 +2952,20 @@ object ShipRepository {
                 // Priority: explicit section/table heading -> explicit movement column -> header columns -> row phrase -> route inference
                 val explicitType = currentType ?: colType ?: headerType ?: rowPhraseType
                 val finalType = explicitType ?: routeType ?: "in"
+
+                // Mid-table STT (`N.`) reset guard on Pilotco: if row numbering restarts at 1 after >= 3 ships
+                // under the same movement type on a page mentioning yesterday (and not tomorrow), remaining rows belong to yesterday!
+                val rowSttNum = rawCells[0].trim().removeSuffix(".").toIntOrNull()
+                if (!preferDefaultDate && isPilotcoSource && pageMentionsYesterday && !pageMentionsTomorrow &&
+                    rowSttNum != null && rowSttNum == 1 && lastSttNumInSection >= 3 && currentDate == todayKey
+                ) {
+                    currentDate = yesterdayKey
+                    lastTableEffectiveDate = yesterdayKey
+                    inTrailingYesterdayCycle = true
+                }
+                if (rowSttNum != null && rowSttNum > 0) {
+                    lastSttNumInSection = rowSttNum
+                }
 
                 val extractedRowDate = extractRowDateKey(alignedHeaders, rawCells, finalType, validWindow)
                 // Strictly prevent yesterday / recent past rows from leaking into Today or Tomorrow!
