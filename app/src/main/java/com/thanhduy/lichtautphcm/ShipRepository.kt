@@ -1216,7 +1216,8 @@ object ShipRepository {
             if (!resp.isSuccessful) {
                 throw IllegalStateException("HTTP ${resp.code}")
             }
-            return resp.body?.string() ?: ""
+            val bodyStr = resp.body?.string() ?: ""
+            return if (bodyStr.length > 3_500_000) bodyStr.substring(0, 3_500_000) else bodyStr
         }
     }
 
@@ -1255,7 +1256,8 @@ object ShipRepository {
             if (!resp.isSuccessful) {
                 throw IllegalStateException("HTTP ${resp.code}")
             }
-            return resp.body?.string() ?: ""
+            val bodyStr = resp.body?.string() ?: ""
+            return if (bodyStr.length > 3_500_000) bodyStr.substring(0, 3_500_000) else bodyStr
         }
     }
 
@@ -1759,7 +1761,7 @@ object ShipRepository {
             extractDateKey(activeTab, validWindow, allowShortDate = true)?.let { return it }
         }
         // 4. Schedule banner/heading (catches un-updated pages still showing yesterday's schedule!)
-        for (el in doc.select("h1, h2, h3, h4, h5, .page-title, .title, .schedule-title, caption, strong, b, span, p, label, div, td")) {
+        for (el in doc.select("h1, h2, h3, h4, h5, .page-title, .title, .schedule-title, caption, strong, b, label, p")) {
             if (el.selectFirst("table") != null) continue
             val txt = el.text().trim()
             if (txt.length in 6..220) {
