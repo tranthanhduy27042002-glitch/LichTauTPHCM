@@ -5,6 +5,12 @@
 -keep class com.thanhduy.lichtautphcm.ParserConfig { *; }
 -keep class com.thanhduy.lichtautphcm.ParserConfig$* { *; }
 
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+    public static int i(...);
+}
+
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -dontwarn org.conscrypt.**

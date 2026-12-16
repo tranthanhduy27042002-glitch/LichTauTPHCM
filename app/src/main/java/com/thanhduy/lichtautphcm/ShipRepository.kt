@@ -4,6 +4,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import okhttp3.ConnectionPool
+import okhttp3.FormBody
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -57,8 +59,10 @@ object ShipRepository {
     private val multiSpaceRegex = Regex("""\s+""")
     private val vtWordRegex = Regex("""(^|[\s(\-])vt($|[\s)\-])""")
     private val hasDigitRegex = Regex("""\d""")
+    private val numericTokenRegex = Regex("""\d+(?:[.,]\d+)*""")
     private val pilotSuffixInitialRegex = Regex("""^[\p{L}]+\s+[A-Z]$""")
     private val vnDiacriticCharRegex = Regex("""[ÀÁÂÃÈÉÊÌÍÒÓÔÕÙÚĂĐĨŨƠƯẠẢẤẦẨẪẬẮẰẲẴẶẸẺẼẾỀỂỄỆỈỊỌỎỐỒỔỖỘỚỜỞỠỢỤỦỨỪỬỮỰỲỴÝỶỸàáâãèéêìíòóôõùúăđĩũơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵýỷỹ]""")
+    private val doPostBackRegex = Regex("""__doPostBack\(\s*'([^']+)'\s*,\s*'([^']*)'\s*\)""")
 
     private class RowspanCarry(
         val text: String,
@@ -81,7 +85,20 @@ object ShipRepository {
         val rescheduled: Boolean
     )
 
-    private val client: OkHttpClient by lazy {
+    private data class VesselDimensions(
+        val loa: String,
+        val draft: String,
+        val dwt: String,
+        val grt: String
+    ) {
+        val hasAny: Boolean
+            get() = loa.isNotEmpty() || draft.isNotEmpty() || dwt.isNotEmpty() || grt.isNotEmpty()
+    }
+
+    /**
+     * Single shared OkHttpClient across the entire app (saves RAM, threads, and battery).
+     */
+    val sharedClient: OkHttpClient by lazy {
         val trustAll = object : X509TrustManager {
             override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {}
             override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {}
@@ -93,7 +110,7 @@ object ShipRepository {
         OkHttpClient.Builder()
             .sslSocketFactory(sslContext.socketFactory, trustAll)
             .hostnameVerifier { _, _ -> true }
-            .connectionPool(ConnectionPool(6, 3, TimeUnit.MINUTES))
+            .connectionPool(ConnectionPool(4, 60, TimeUnit.SECONDS))
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(12, TimeUnit.SECONDS)
             .followRedirects(true)
@@ -116,6 +133,11 @@ object ShipRepository {
     fun formatDateFull(dateKey: String): String {
         val parts = dateKey.split("-")
         return if (parts.size == 3) "${parts[2]}/${parts[1]}/${parts[0]}" else dateKey
+    }
+
+    fun formatDateDash(dateKey: String): String {
+        val parts = dateKey.split("-")
+        return if (parts.size == 3) "${parts[2]}-${parts[1]}-${parts[0]}" else dateKey
     }
 
     fun nowVnTime(): String {
@@ -234,7 +256,6 @@ object ShipRepository {
         val matchedHtIndices = HashSet<Int>()
         val result = mutableListOf<JSONObject>()
 
-        // Pass 1: Exact match on (dateKey, type, canonKey)
         val cvUnmatched = mutableListOf<JSONObject>()
         for (cv in cvList) {
             val cvDate = cv.optString("dateKey")
@@ -262,7 +283,6 @@ object ShipRepository {
             }
         }
 
-        // Pass 2: Same (dateKey, canonKey) across sources within 4h (POB vs berth ETA difference) or missing time
         for (cv in cvUnmatched) {
             val cvDate = cv.optString("dateKey")
             val cvCanon = cv.optString("canonKey")
@@ -340,6 +360,11 @@ object ShipRepository {
             winner.put("time", loseTime)
             winner.put("sortMinutes", extractSortMinutes(loseTime))
         }
+        for (field in listOf("loa", "draft", "dwt", "grt")) {
+            if (winner.optString(field).isBlank() && loser.optString(field).isNotBlank()) {
+                winner.put(field, loser.optString(field))
+            }
+        }
         return winner
     }
 
@@ -348,7 +373,10 @@ object ShipRepository {
         val t = obj.optString("time")
         if (t.isNotBlank() && t != "00:00") score += 4
         if (obj.optString("route").contains("→")) score += 3 else if (obj.optString("route").isNotBlank()) score += 1
-        if (obj.optString("spec").isNotBlank()) score += 2
+        if (obj.optString("loa").isNotBlank()) score += 2
+        if (obj.optString("draft").isNotBlank()) score += 2
+        if (obj.optString("dwt").isNotBlank()) score += 2
+        if (obj.optString("grt").isNotBlank()) score += 2
         score += (obj.optJSONObject("details")?.length() ?: 0)
         return score
     }
@@ -390,18 +418,17 @@ object ShipRepository {
             else -> htRoute
         }
 
-        val specMap = LinkedHashMap<String, String>()
-        for (rawSpec in listOf(ht.optString("spec"), cv.optString("spec"))) {
-            for (part in rawSpec.split("•")) {
-                val p = part.trim()
-                if (p.isEmpty()) continue
-                val label = p.substringBefore(":").trim().lowercase(viLocale)
-                if (!specMap.containsKey(label)) {
-                    specMap[label] = p
-                }
-            }
-        }
-        val bestSpec = specMap.values.joinToString(" • ")
+        val bestLoa = cv.optString("loa").ifBlank { ht.optString("loa") }
+        val bestDraft = cv.optString("draft").ifBlank { ht.optString("draft") }
+        val bestDwt = cv.optString("dwt").ifBlank { ht.optString("dwt") }
+        val bestGrt = ht.optString("grt").ifBlank { cv.optString("grt") }
+
+        val specParts = mutableListOf<String>()
+        if (bestLoa.isNotBlank()) specParts.add("Dài: $bestLoa")
+        if (bestDraft.isNotBlank()) specParts.add("Mớn: $bestDraft")
+        if (bestDwt.isNotBlank()) specParts.add("DWT: $bestDwt")
+        if (bestGrt.isNotBlank()) specParts.add("GRT: $bestGrt")
+        val bestSpec = specParts.joinToString(" • ")
 
         val mergedDetails = JSONObject()
         val seenDetailVals = HashSet<String>()
@@ -447,9 +474,300 @@ object ShipRepository {
             put("isCancelled", isCancelled)
             put("sortMinutes", bestSortMin)
             put("route", bestRoute)
+            put("loa", bestLoa)
+            put("draft", bestDraft)
+            put("dwt", bestDwt)
+            put("grt", bestGrt)
             put("spec", bestSpec)
             put("details", mergedDetails)
         }
+    }
+
+    // ==================== MULTI-DAY (TODAY + TOMORROW) FETCHING ====================
+
+    private fun buildShipSignatures(items: List<JSONObject>): Set<String> {
+        val set = HashSet<String>()
+        for (it in items) {
+            set.add("${canonicalShipKey(it.optString("name"))}|${it.optString("type")}|${it.optString("time")}")
+        }
+        return set
+    }
+
+    private fun htmlConfirmsDate(html: String, targetDateKey: String): Boolean {
+        val doc = Jsoup.parse(html)
+        val fullSlash = formatDateFull(targetDateKey)
+        val fullDash = formatDateDash(targetDateKey)
+        val shortSlash = formatDateShort(targetDateKey)
+
+        // Check date inputs / selected options first (highest confidence)
+        for (inp in doc.select("input[value], option[selected]")) {
+            val v = if (inp.tagName().equals("option", ignoreCase = true)) {
+                inp.text() + " " + inp.attr("value")
+            } else {
+                inp.attr("value")
+            }
+            if (v.contains(fullSlash) || v.contains(fullDash) || v.contains(targetDateKey)) {
+                return true
+            }
+        }
+        // Check schedule headings
+        for (h in doc.select("h1, h2, h3, h4, .title, .page-title, .active, caption, strong")) {
+            val t = h.text().trim()
+            if (t.length <= 200 && (t.contains(fullSlash) || t.contains(fullDash) || t.contains(targetDateKey))) {
+                return true
+            }
+            if (t.length <= 120 && t.lowercase(viLocale).contains("kế hoạch") && t.contains(shortSlash)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun isGenuineTomorrowResult(
+        candidateHtml: String,
+        candidates: List<JSONObject>,
+        todaySigs: Set<String>,
+        tomorrowKey: String
+    ): Boolean {
+        if (candidates.isEmpty()) return false
+        val explicitTom = candidates.filter { it.optString("dateKey") == tomorrowKey }
+        if (explicitTom.isEmpty()) return false
+
+        // If today had no ships at all, confirm via date marker in HTML
+        if (todaySigs.isEmpty()) return htmlConfirmsDate(candidateHtml, tomorrowKey)
+
+        val candSigs = buildShipSignatures(explicitTom)
+        var overlap = 0
+        for (s in candSigs) {
+            if (todaySigs.contains(s)) overlap++
+        }
+        val overlapRatio = overlap.toDouble() / candSigs.size.coerceAtLeast(1).toDouble()
+
+        // Genuine if list differs significantly from today OR HTML explicitly confirms tomorrow's date
+        return overlapRatio < 0.75 || htmlConfirmsDate(candidateHtml, tomorrowKey)
+    }
+
+    private fun formatDateMatchingSample(sampleValue: String, targetDateKey: String): String {
+        val v = sampleValue.trim()
+        return when {
+            isoDateRegex.containsMatchIn(v) -> targetDateKey
+            v.contains("-") -> formatDateDash(targetDateKey)
+            v.contains(".") -> formatDateFull(targetDateKey).replace('/', '.')
+            else -> formatDateFull(targetDateKey)
+        }
+    }
+
+    private fun submitFormForDate(doc: Document, pageUrl: String, targetDateKey: String, todayKey: String): String? {
+        val todaySlash = formatDateFull(todayKey)
+        val todayDash = formatDateDash(todayKey)
+
+        for (form in doc.select("form")) {
+            val inputs = form.select("input, select, button")
+            var dateInputName = ""
+            var dateInputFormatSample = todaySlash
+            var selectDateName = ""
+            var selectDateVal = ""
+
+            for (el in inputs) {
+                val tag = el.tagName().lowercase(Locale.US)
+                val name = el.attr("name").trim()
+                if (name.isEmpty()) continue
+                val idLow = "${el.id()} $name ${el.className()}".lowercase(Locale.US)
+
+                if (tag == "input") {
+                    val type = el.attr("type").lowercase(Locale.US)
+                    if (type == "hidden" || type == "submit" || type == "button" || type == "checkbox" || type == "radio") continue
+                    val curVal = el.attr("value").trim()
+                    val valueMatchesToday = curVal.contains(todaySlash) || curVal.contains(todayDash) || curVal.contains(todayKey)
+                    val looksLikeDateField = type == "date" || valueMatchesToday ||
+                        idLow.contains("ngay") || idLow.contains("date") || idLow.contains("day") ||
+                        idLow.contains("tu_ngay") || idLow.contains("tungay") || idLow.contains("fromdate")
+                    if (looksLikeDateField) {
+                        dateInputName = name
+                        dateInputFormatSample = if (type == "date") todayKey else curVal.ifBlank { todaySlash }
+                        break
+                    }
+                } else if (tag == "select") {
+                    val tomSlash = formatDateFull(targetDateKey)
+                    val tomShort = formatDateShort(targetDateKey)
+                    val tomDash = formatDateDash(targetDateKey)
+                    for (opt in el.select("option")) {
+                        val ot = opt.text().lowercase(viLocale)
+                        val ov = opt.attr("value").trim()
+                        if (ov.contains(targetDateKey) || ov.contains(tomSlash) || ov.contains(tomDash) ||
+                            ot.contains(tomSlash) || ot.contains(tomShort) || ot.contains("ngày mai")
+                        ) {
+                            selectDateName = name
+                            selectDateVal = ov.ifBlank { opt.text().trim() }
+                            break
+                        }
+                    }
+                }
+            }
+
+            if (dateInputName.isEmpty() && selectDateName.isEmpty()) continue
+
+            val targetFormatted = formatDateMatchingSample(dateInputFormatSample, targetDateKey)
+            val actionRaw = form.attr("action").trim()
+            val actionUrl = if (actionRaw.isBlank()) pageUrl else resolveUrl(pageUrl, actionRaw).ifBlank { pageUrl }
+            val method = form.attr("method").lowercase(Locale.US).ifBlank { "get" }
+
+            // Collect form parameters
+            val params = LinkedHashMap<String, String>()
+            var submitBtnAdded = false
+
+            for (el in inputs) {
+                val tag = el.tagName().lowercase(Locale.US)
+                val name = el.attr("name").trim()
+                if (name.isEmpty()) continue
+                if (el.hasAttr("disabled")) continue
+
+                if (tag == "input") {
+                    val type = el.attr("type").lowercase(Locale.US)
+                    when (type) {
+                        "checkbox", "radio" -> {
+                            if (el.hasAttr("checked")) params[name] = el.attr("value").ifBlank { "on" }
+                        }
+                        "submit", "image" -> {
+                            if (!submitBtnAdded) {
+                                val label = "${el.attr("value")} ${el.id()} $name".lowercase(viLocale)
+                                if (label.contains("xem") || label.contains("tìm") || label.contains("lọc") ||
+                                    label.contains("search") || label.contains("view") || label.contains("submit") ||
+                                    label.contains("ok") || label.contains("tra")
+                                ) {
+                                    params[name] = el.attr("value").ifBlank { "Xem" }
+                                    submitBtnAdded = true
+                                }
+                            }
+                        }
+                        "button", "reset", "file" -> Unit
+                        else -> {
+                            val idLow = "${el.id()} $name".lowercase(Locale.US)
+                            val curVal = el.attr("value").trim()
+                            val isSecondDate = curVal.contains(todaySlash) || curVal.contains(todayDash) || curVal.contains(todayKey) ||
+                                idLow.contains("den_ngay") || idLow.contains("denngay") || idLow.contains("todate")
+                            params[name] = when {
+                                name == dateInputName -> targetFormatted
+                                isSecondDate -> formatDateMatchingSample(curVal.ifBlank { dateInputFormatSample }, targetDateKey)
+                                else -> curVal
+                            }
+                        }
+                    }
+                } else if (tag == "select") {
+                    if (name == selectDateName) {
+                        params[name] = selectDateVal
+                    } else {
+                        val selOpt = el.selectFirst("option[selected]") ?: el.selectFirst("option")
+                        if (selOpt != null) {
+                            params[name] = selOpt.attr("value").ifBlank { selOpt.text().trim() }
+                        }
+                    }
+                } else if (tag == "button") {
+                    val type = el.attr("type").lowercase(Locale.US)
+                    if (!submitBtnAdded && (type.isBlank() || type == "submit")) {
+                        params[name] = el.attr("value").ifBlank { el.text().trim() }
+                        submitBtnAdded = true
+                    }
+                }
+            }
+
+            // ASP.NET __doPostBack fallback if no <input type="submit"> was found
+            if (!submitBtnAdded && params.containsKey("__VIEWSTATE")) {
+                for (a in form.select("a[href*='__doPostBack'], input[onchange*='__doPostBack']")) {
+                    val txt = a.text().lowercase(viLocale)
+                    val attrStr = a.attr("href").ifBlank { a.attr("onchange") }
+                    val m = doPostBackRegex.find(attrStr)
+                    if (m != null && (txt.contains("xem") || txt.contains("tìm") || txt.contains("lọc") ||
+                            txt.contains("ngày mai") || a.attr("name") == dateInputName)
+                    ) {
+                        params["__EVENTTARGET"] = m.groupValues[1]
+                        params["__EVENTARGUMENT"] = m.groupValues[2]
+                        break
+                    }
+                }
+            }
+
+            val htmlRes = runCatching {
+                if (method == "post") {
+                    postFormHtml(actionUrl, params, pageUrl)
+                } else {
+                    val httpUrlBuilder = actionUrl.toHttpUrlOrNull()?.newBuilder()
+                    if (httpUrlBuilder != null) {
+                        for ((k, v) in params) httpUrlBuilder.setQueryParameter(k, v)
+                        downloadHtml(httpUrlBuilder.build().toString())
+                    } else {
+                        null
+                    }
+                }
+            }.getOrNull()
+
+            if (!htmlRes.isNullOrBlank()) return htmlRes
+        }
+        return null
+    }
+
+    private fun tryFetchTomorrowFromPage(
+        baseHtml: String,
+        baseUrl: String,
+        sourceName: String,
+        todayItems: List<JSONObject>,
+        todayKey: String,
+        tomorrowKey: String
+    ): List<JSONObject> {
+        val doc = Jsoup.parse(baseHtml, baseUrl)
+        val todaySigs = buildShipSignatures(todayItems.filter { it.optString("dateKey") == todayKey })
+        val tomShort = formatDateShort(tomorrowKey)
+        val tomFull = formatDateFull(tomorrowKey)
+        val tomDash = formatDateDash(tomorrowKey)
+
+        // Strategy 1: Explicit <a href> link for Tomorrow
+        val candidateLinks = doc.select("a[href]").filter { a ->
+            val t = a.text().lowercase(viLocale)
+            val href = a.attr("href")
+            href.isNotBlank() && !href.startsWith("#") && !href.startsWith("javascript") &&
+                (t.contains(tomShort) || t.contains(tomFull) || t.contains("ngày mai") ||
+                    href.contains(tomorrowKey) || href.contains(tomFull) || href.contains(tomDash))
+        }
+        for (a in candidateLinks.take(2)) {
+            val url = a.absUrl("href").ifBlank { resolveUrl(baseUrl, a.attr("href")) }
+            if (url.startsWith("http") && url != baseUrl) {
+                val subHtml = runCatching { downloadHtml(url) }.getOrNull() ?: continue
+                val parsed = parseHtmlTables(subHtml, sourceName, defaultDateKey = tomorrowKey, preferDefaultDate = true)
+                if (isGenuineTomorrowResult(subHtml, parsed, todaySigs, tomorrowKey)) {
+                    return parsed.filter { it.optString("dateKey") == tomorrowKey }
+                }
+            }
+        }
+
+        // Strategy 2: HTML <form> submission (handles ASP.NET WebForms POST & standard GET/POST date filters)
+        val formHtml = submitFormForDate(doc, baseUrl, tomorrowKey, todayKey)
+        if (!formHtml.isNullOrBlank()) {
+            val parsed = parseHtmlTables(formHtml, sourceName, defaultDateKey = tomorrowKey, preferDefaultDate = true)
+            if (isGenuineTomorrowResult(formHtml, parsed, todaySigs, tomorrowKey)) {
+                return parsed.filter { it.optString("dateKey") == tomorrowKey }
+            }
+        }
+
+        // Strategy 3: Lightweight query parameter probes (?date=YYYY-MM-DD, ?ngay=DD/MM/YYYY)
+        val baseHttp = baseUrl.toHttpUrlOrNull()
+        if (baseHttp != null) {
+            val probes = listOf(
+                "date" to tomorrowKey,
+                "ngay" to tomFull,
+                "date" to tomFull
+            )
+            for ((paramKey, paramVal) in probes) {
+                val probeUrl = baseHttp.newBuilder().setQueryParameter(paramKey, paramVal).build().toString()
+                if (probeUrl == baseUrl) continue
+                val subHtml = runCatching { downloadHtml(probeUrl) }.getOrNull() ?: continue
+                val parsed = parseHtmlTables(subHtml, sourceName, defaultDateKey = tomorrowKey, preferDefaultDate = true)
+                if (isGenuineTomorrowResult(subHtml, parsed, todaySigs, tomorrowKey)) {
+                    return parsed.filter { it.optString("dateKey") == tomorrowKey }
+                }
+            }
+        }
+
+        return emptyList()
     }
 
     private fun fetchPilotcoMultiDay(todayKey: String, tomorrowKey: String): List<JSONObject> {
@@ -461,25 +779,8 @@ object ShipRepository {
 
         val hasTomorrow = combined.any { it.optString("dateKey") == tomorrowKey }
         if (!hasTomorrow) {
-            val doc = Jsoup.parse(html, URL_PILOTCO)
-            val tomShort = formatDateShort(tomorrowKey)
-            val tomFull = formatDateFull(tomorrowKey)
-            val candidateLinks = doc.select("a[href]").filter { a ->
-                val t = a.text().lowercase(viLocale)
-                val href = a.attr("href")
-                href.isNotBlank() && !href.startsWith("#") && !href.startsWith("javascript") &&
-                    (t.contains(tomShort) || t.contains(tomFull) || t.contains("ngày mai") ||
-                        href.contains(tomorrowKey) || href.contains(tomFull))
-            }
-            for (a in candidateLinks.take(1)) {
-                val url = a.absUrl("href").ifBlank { resolveUrl(URL_PILOTCO, a.attr("href")) }
-                if (url.startsWith("http") && url != URL_PILOTCO) {
-                    runCatching {
-                        val subHtml = downloadHtml(url)
-                        appendUnique(combined, seen, parseHtmlTables(subHtml, "Hoa tiêu Miền Nam", defaultDateKey = tomorrowKey))
-                    }
-                }
-            }
+            val tomList = tryFetchTomorrowFromPage(html, URL_PILOTCO, "Hoa tiêu Miền Nam", combined, todayKey, tomorrowKey)
+            appendUnique(combined, seen, tomList)
         }
         return combined
     }
@@ -488,18 +789,25 @@ object ShipRepository {
         val combined = mutableListOf<JSONObject>()
         val seen = HashSet<String>()
 
-        val html = downloadHtml(URL_CANGVU)
-        appendUnique(combined, seen, parseHtmlTables(html, "Cảng vụ TP.HCM", defaultDateKey = todayKey))
+        var activeUrl = URL_CANGVU
+        var activeHtml = downloadHtml(URL_CANGVU)
+        appendUnique(combined, seen, parseHtmlTables(activeHtml, "Cảng vụ TP.HCM", defaultDateKey = todayKey))
 
-        val doc = Jsoup.parse(html, URL_CANGVU)
+        val doc = Jsoup.parse(activeHtml, URL_CANGVU)
         if (combined.isEmpty()) {
             for (iframe in doc.select("iframe[src]")) {
                 val src = iframe.absUrl("src").ifBlank { resolveUrl(URL_CANGVU, iframe.attr("src")) }
                 if (src.startsWith("http")) {
                     runCatching {
                         val subHtml = downloadHtml(src)
-                        appendUnique(combined, seen, parseHtmlTables(subHtml, "Cảng vụ TP.HCM", defaultDateKey = todayKey))
+                        val subParsed = parseHtmlTables(subHtml, "Cảng vụ TP.HCM", defaultDateKey = todayKey)
+                        if (subParsed.isNotEmpty()) {
+                            activeUrl = src
+                            activeHtml = subHtml
+                            appendUnique(combined, seen, subParsed)
+                        }
                     }
+                    if (combined.isNotEmpty()) break
                 }
             }
         }
@@ -507,29 +815,18 @@ object ShipRepository {
         if (combined.isEmpty()) {
             runCatching {
                 val planHtml = downloadHtml(URL_CANGVU_PLAN)
-                appendUnique(combined, seen, parseHtmlTables(planHtml, "Cảng vụ TP.HCM", defaultDateKey = todayKey))
+                val planParsed = parseHtmlTables(planHtml, "Cảng vụ TP.HCM", defaultDateKey = todayKey)
+                if (planParsed.isNotEmpty()) {
+                    activeUrl = URL_CANGVU_PLAN
+                    activeHtml = planHtml
+                    appendUnique(combined, seen, planParsed)
+                }
             }
         }
 
         if (combined.none { it.optString("dateKey") == tomorrowKey }) {
-            val tomShort = formatDateShort(tomorrowKey)
-            val tomFull = formatDateFull(tomorrowKey)
-            val links = doc.select("a[href]").filter { a ->
-                val t = a.text().lowercase(viLocale)
-                val href = a.attr("href")
-                href.isNotBlank() && !href.startsWith("#") && !href.startsWith("javascript") &&
-                    (t.contains(tomShort) || t.contains(tomFull) || t.contains("ngày mai") ||
-                        href.contains(tomorrowKey) || href.contains(tomFull))
-            }
-            for (a in links.take(1)) {
-                val url = a.absUrl("href").ifBlank { resolveUrl(URL_CANGVU, a.attr("href")) }
-                if (url.startsWith("http") && url != URL_CANGVU) {
-                    runCatching {
-                        val subHtml = downloadHtml(url)
-                        appendUnique(combined, seen, parseHtmlTables(subHtml, "Cảng vụ TP.HCM", defaultDateKey = tomorrowKey))
-                    }
-                }
-            }
+            val tomList = tryFetchTomorrowFromPage(activeHtml, activeUrl, "Cảng vụ TP.HCM", combined, todayKey, tomorrowKey)
+            appendUnique(combined, seen, tomList)
         }
 
         return combined
@@ -563,13 +860,40 @@ object ShipRepository {
             .header("Accept-Language", "vi-VN,vi;q=0.9,en-US;q=0.8")
             .build()
 
-        client.newCall(req).execute().use { resp ->
+        sharedClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) {
                 throw IllegalStateException("HTTP ${resp.code}")
             }
             return resp.body?.string() ?: ""
         }
     }
+
+    private fun postFormHtml(url: String, params: Map<String, String>, referer: String): String {
+        val formBuilder = FormBody.Builder()
+        for ((k, v) in params) {
+            formBuilder.add(k, v)
+        }
+        val req = Request.Builder()
+            .url(url)
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+            )
+            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            .header("Accept-Language", "vi-VN,vi;q=0.9,en-US;q=0.8")
+            .header("Referer", referer)
+            .post(formBuilder.build())
+            .build()
+
+        sharedClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("HTTP ${resp.code}")
+            }
+            return resp.body?.string() ?: ""
+        }
+    }
+
+    // ==================== DATE / TYPE / DIMENSION EXTRACTION ====================
 
     private fun toDateKey(year: Int, month: Int, day: Int): String? {
         if (month !in 1..12 || day !in 1..31 || year !in 2020..2035) return null
@@ -706,6 +1030,77 @@ object ShipRepository {
             low.contains("hôm qua") -> getVnDateKey(-1)
             else -> null
         }
+    }
+
+    private fun parseNumericMeasure(
+        raw: String,
+        minVal: Double,
+        maxVal: Double,
+        allowThousandDot: Boolean = false
+    ): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || timeRegex.containsMatchIn(trimmed) || fullDateRegex.containsMatchIn(trimmed)) {
+            return ""
+        }
+        val m = numericTokenRegex.find(trimmed) ?: return ""
+        val token = m.value
+        val normalized = when {
+            token.contains(",") && token.contains(".") -> {
+                if (token.lastIndexOf(',') > token.lastIndexOf('.')) {
+                    token.replace(".", "").replace(',', '.')
+                } else {
+                    token.replace(",", "")
+                }
+            }
+            token.contains(",") -> {
+                val afterComma = token.substringAfterLast(',')
+                if (afterComma.length == 3 && !token.contains(".")) token.replace(",", "") else token.replace(',', '.')
+            }
+            token.contains(".") -> {
+                val dotCount = token.count { it == '.' }
+                val afterDot = token.substringAfterLast('.')
+                if (dotCount > 1 || (allowThousandDot && afterDot.length == 3)) {
+                    token.replace(".", "")
+                } else {
+                    token
+                }
+            }
+            else -> token
+        }
+        val num = normalized.toDoubleOrNull() ?: return ""
+        if (num < minVal || num > maxVal) return ""
+        return token
+    }
+
+    private fun extractVesselDimensions(headers: List<String>, cells: List<String>): VesselDimensions {
+        val rawLoa = pickField(
+            headers,
+            cells,
+            listOf("chiều dài", "chieu dai", "dài", "loa", "l.o.a", "length"),
+            excludeKeywords = listOf("đại lý", "dai ly", "hành trình")
+        )
+        val rawDraft = pickField(
+            headers,
+            cells,
+            listOf("mớn nước", "mon nuoc", "m'n", "m.n", "mớn", "mon", "draft")
+        )
+        val rawDwt = pickField(
+            headers,
+            cells,
+            listOf("dwt", "trọng tải", "trong tai")
+        )
+        val rawGrt = pickField(
+            headers,
+            cells,
+            listOf("grt", "gt", "dung tích", "dung tich")
+        )
+
+        val loa = if (rawLoa != null) parseNumericMeasure(rawLoa, 5.0, 450.0, allowThousandDot = false) else ""
+        val draft = if (rawDraft != null) parseNumericMeasure(rawDraft, 0.3, 25.0, allowThousandDot = false) else ""
+        val dwt = if (rawDwt != null) parseNumericMeasure(rawDwt, 10.0, 600000.0, allowThousandDot = true) else ""
+        val grt = if (rawGrt != null) parseNumericMeasure(rawGrt, 10.0, 400000.0, allowThousandDot = true) else ""
+
+        return VesselDimensions(loa, draft, dwt, grt)
     }
 
     private fun detectSectionType(text: String): String? {
@@ -1140,20 +1535,12 @@ object ShipRepository {
         val hasShipColumns = joined.contains("tên tàu") || joined.contains("tàu vào") ||
             joined.contains("tàu rời") || joined.contains("tàu dời") ||
             joined.contains("vessel") || joined.contains("ship") ||
-            joined.contains("grt") || joined.contains("dài") || joined.contains("loa") ||
+            joined.contains("grt") || joined.contains("dwt") ||
+            joined.contains("dài") || joined.contains("loa") ||
             joined.contains("m'n") || joined.contains("mớn") || joined.contains("cầu bến")
         val hasRosterColumns = joined.contains("hoa tiêu") || joined.contains("trực") ||
             joined.contains("dự bị") || joined.contains("ca trực") || joined.contains("danh sách")
         return hasRosterColumns && !hasShipColumns
-    }
-
-    private fun hasVesselSchemaColumns(headers: List<String>): Boolean {
-        if (headers.isEmpty()) return false
-        val joined = headers.joinToString(" ").lowercase(viLocale)
-        return joined.contains("cầu bến") || joined.contains("dài") || joined.contains("loa") ||
-            joined.contains("m'n") || joined.contains("mớn") || joined.contains("grt") ||
-            joined.contains("dwt") || joined.contains("đại lý") || joined.contains("từ") ||
-            joined.contains("đến") || joined.contains("vị trí")
     }
 
     private fun looksLikePilotName(cleanName: String): Boolean {
@@ -1226,11 +1613,11 @@ object ShipRepository {
             val v = rawCells[i].trim()
             if (v.isBlank()) continue
             val key = if (isShiftedRow) {
-                if (timeRegex.containsMatchIn(v)) "Giờ bổ sung" else "Hoa tiêu / Bổ sung"
+                if (timeRegex.containsMatchIn(v)) "Giờ bổ sung" else "Hoa tiêu"
             } else if (i < alignedHeaders.size && alignedHeaders[i].isNotBlank()) {
                 alignedHeaders[i]
             } else {
-                "Hoa tiêu / Bổ sung"
+                "Hoa tiêu"
             }
             val existing = parentDetails.optString(key, "").trim()
             if (existing.isBlank()) {
@@ -1242,12 +1629,21 @@ object ShipRepository {
         parent.put("details", parentDetails)
     }
 
-    fun parseHtmlTables(html: String, sourceName: String, defaultDateKey: String = getVnDateKey(0)): List<JSONObject> {
+    fun parseHtmlTables(
+        html: String,
+        sourceName: String,
+        defaultDateKey: String = getVnDateKey(0),
+        preferDefaultDate: Boolean = false
+    ): List<JSONObject> {
         val doc = Jsoup.parse(html)
         val result = mutableListOf<JSONObject>()
         val seen = HashSet<String>()
         val validWindow = buildValidDateWindow()
-        val pageDate = findPageDefaultDate(doc, validWindow) ?: defaultDateKey
+        val pageDate = if (preferDefaultDate) {
+            defaultDateKey
+        } else {
+            findPageDefaultDate(doc, validWindow) ?: defaultDateKey
+        }
 
         for (table in doc.select("table")) {
             val rawRows = getDirectTableRows(table)
@@ -1258,7 +1654,11 @@ object ShipRepository {
 
             val tableContextType = findContextTypeForTable(doc, table)
             var currentType: String? = tableContextType
-            var currentDate = findContextDateForTable(doc, table, validWindow) ?: pageDate
+            var currentDate = if (preferDefaultDate) {
+                defaultDateKey
+            } else {
+                findContextDateForTable(doc, table, validWindow) ?: pageDate
+            }
             var headers = listOf<String>()
             var lastRowWasHeader = false
             var skipCurrentTable = false
@@ -1290,6 +1690,7 @@ object ShipRepository {
                         rowJoined.contains("tàu dời") ||
                         rowJoined.contains("tàu di chuyển") ||
                         (rowJoined.contains("grt") && (rowJoined.contains("cầu bến") || rowJoined.contains("dài") || rowJoined.contains("từ"))) ||
+                        (rowJoined.contains("dwt") && (rowJoined.contains("dài") || rowJoined.contains("mớn") || rowJoined.contains("tên tàu"))) ||
                         (lastRowWasHeader && (rowJoined.contains("ngày") || rowJoined.contains("giờ") || rowJoined.contains("từ") || rowJoined.contains("đến") || rowJoined.contains("dài")))
                     )
 
@@ -1326,6 +1727,7 @@ object ShipRepository {
                     excludeKeywords = listOf("loại", "quốc", "cờ", "hô hiệu", "chủ", "đại lý", "hoa tiêu")
                 )
 
+                // Continuation row via rowspan on name column
                 if (nameColIdx >= 0 && gridRow.carriedCols.contains(nameColIdx)) {
                     val parentShip = lastShipInTable
                     if (parentShip != null) {
@@ -1364,8 +1766,23 @@ object ShipRepository {
                 val nameLow = name.lowercase(viLocale).trim()
                 if (name.length < 2 || ParserConfig.current.skipShipNames.any { nameLow == it } || name.matches(Regex("^\\d+$"))) continue
 
+                // STRICT VESSEL DIMENSION CHECK (LOA / Mớn / DWT / GRT):
+                // Real ships ALWAYS carry technical vessel dimensions; pilot rows NEVER do!
+                val dims = extractVesselDimensions(alignedHeaders, rawCells)
+                if (!dims.hasAny) {
+                    val parentShip = lastShipInTable
+                    if (parentShip != null) {
+                        mergeContinuationIntoParent(parentShip, alignedHeaders, rawCells, gridRow.carriedCols)
+                    }
+                    continue
+                }
+
+                // Secondary safety check: reject if extracted name equals pilot column or matches pilot pattern without route
                 val pilotColIdx = findColumnIndex(alignedHeaders, listOf("hoa tiêu", "pilot"))
                 val pilotCellVal = if (pilotColIdx in rawCells.indices) cleanShipName(rawCells[pilotColIdx]) else ""
+                if (pilotCellVal.isNotBlank() && pilotCellVal == name && effectiveNameIdx != pilotColIdx) {
+                    continue
+                }
 
                 val routeExcludes = listOf(
                     "ngày", "ngay", "giờ", "gio", "thời gian", "t.g", "tg", "t/g",
@@ -1379,41 +1796,16 @@ object ShipRepository {
                 val fromPlace = strictFrom ?: genericBerth
                 val route = listOfNotNull(fromPlace, toPlace).distinct().joinToString(" → ")
 
-                val spec = listOfNotNull(
-                    pickField(alignedHeaders, rawCells, listOf("dài", "loa"))?.let { "Dài: $it" },
-                    pickField(alignedHeaders, rawCells, listOf("m'n", "mớn", "mon", "draft"))?.let { "Mớn: $it" },
-                    pickField(alignedHeaders, rawCells, listOf("grt", "gt"))?.let { "GRT: $it" },
-                    pickField(alignedHeaders, rawCells, listOf("dwt"))?.let { "DWT: $it" },
-                    pickField(alignedHeaders, rawCells, listOf("cano"))?.let { "Cano: $it" }
-                ).joinToString(" • ")
-
-                val hasVesselMeta = pickField(
-                    alignedHeaders,
-                    rawCells,
-                    listOf("đại lý", "quốc tịch", "cờ", "hô hiệu", "imo", "hàng hóa", "trọng tải")
-                ) != null
-
-                val hasAnyVesselEvidence = route.isNotBlank() || spec.isNotBlank() || hasVesselMeta
-                if (!hasAnyVesselEvidence) {
-                    if (hasVesselSchemaColumns(alignedHeaders) || looksLikePilotName(name) ||
-                        (pilotCellVal.isNotBlank() && pilotCellVal == name)
-                    ) {
-                        val parentShip = lastShipInTable
-                        if (parentShip != null) {
-                            mergeContinuationIntoParent(parentShip, alignedHeaders, rawCells, gridRow.carriedCols)
-                        }
-                        continue
-                    }
-                }
-
-                val hasDimensions = pickField(alignedHeaders, rawCells, listOf("dài", "loa", "m'n", "mớn", "mon", "draft", "grt", "gt", "dwt")) != null
-                if (route.isBlank() && !hasDimensions && !hasVesselMeta && looksLikePilotName(name)) {
-                    val parentShip = lastShipInTable
-                    if (parentShip != null) {
-                        mergeContinuationIntoParent(parentShip, alignedHeaders, rawCells, gridRow.carriedCols)
-                    }
+                if (route.isBlank() && looksLikePilotName(name)) {
                     continue
                 }
+
+                val specParts = mutableListOf<String>()
+                if (dims.loa.isNotEmpty()) specParts.add("Dài: ${dims.loa}")
+                if (dims.draft.isNotEmpty()) specParts.add("Mớn: ${dims.draft}")
+                if (dims.dwt.isNotEmpty()) specParts.add("DWT: ${dims.dwt}")
+                if (dims.grt.isNotEmpty()) specParts.add("GRT: ${dims.grt}")
+                val spec = specParts.joinToString(" • ")
 
                 val detailMap = JSONObject()
                 for (i in rawCells.indices) {
@@ -1473,6 +1865,10 @@ object ShipRepository {
                     put("isCancelled", isCancelled)
                     put("sortMinutes", sortMinutes)
                     put("route", route)
+                    put("loa", dims.loa)
+                    put("draft", dims.draft)
+                    put("dwt", dims.dwt)
+                    put("grt", dims.grt)
                     put("spec", spec)
                     put("details", detailMap)
                 }

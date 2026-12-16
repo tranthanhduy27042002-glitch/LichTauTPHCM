@@ -20,11 +20,9 @@ import java.util.concurrent.TimeUnit
 object OtaUpdater {
 
     private val client: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(25, TimeUnit.SECONDS)
+        ShipRepository.sharedClient.newBuilder()
+            .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
             .build()
     }
 

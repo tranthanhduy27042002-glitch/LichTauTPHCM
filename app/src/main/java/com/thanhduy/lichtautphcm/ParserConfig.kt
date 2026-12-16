@@ -11,8 +11,10 @@ import java.util.concurrent.TimeUnit
 object ParserConfig {
 
     private const val PREFS_NAME = "lich_tau_prefs"
-    private const val KEY_RULES_JSON = "parser_rules_cache_v4"
+    private const val KEY_RULES_JSON = "parser_rules_cache_v5"
+    private const val KEY_LAST_CHECK = "parser_rules_last_check_ms"
     private const val DEFAULT_REPO = "tranthanhduy27042002-glitch/LichTauTPHCM"
+    private const val MIN_AUTO_REFRESH_MS = 30L * 60L * 1000L
 
     data class Rules(
         val rulesVersion: String,
@@ -39,11 +41,9 @@ object ParserConfig {
     )
 
     private val client: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(3, TimeUnit.SECONDS)
-            .readTimeout(4, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
+        ShipRepository.sharedClient.newBuilder()
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
             .build()
     }
 
@@ -53,7 +53,7 @@ object ParserConfig {
 
     fun defaultRules(): Rules {
         return Rules(
-            rulesVersion = "1.9.0-local",
+            rulesVersion = "2.0.0-local",
             announcement = "",
             autoSyncMinutes = 15,
             sortMode = "az",
@@ -104,6 +104,12 @@ object ParserConfig {
         }
     }
 
+    fun shouldAutoRefresh(context: Context): Boolean {
+        val last = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getLong(KEY_LAST_CHECK, 0L)
+        return (System.currentTimeMillis() - last) >= MIN_AUTO_REFRESH_MS
+    }
+
     fun normalizeRulesUrl(repoOrUrl: String): String {
         val trimmed = repoOrUrl.trim().removeSuffix("/")
         return when {
@@ -126,6 +132,7 @@ object ParserConfig {
 
     fun refreshFromRemote(context: Context, repoOrUrl: String): RefreshResult {
         return try {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val baseUrl = normalizeRulesUrl(repoOrUrl)
             val sep = if (baseUrl.contains("?")) "&" else "?"
             val url = "${baseUrl}${sep}t=${System.currentTimeMillis()}"
@@ -147,12 +154,14 @@ object ParserConfig {
 
                 val json = JSONObject(body)
                 val parsed = parseJson(json, defaultRules())
-                val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 val oldRaw = prefs.getString(KEY_RULES_JSON, "") ?: ""
                 val changed = parsed.rulesVersion != current.rulesVersion || oldRaw != body
 
                 current = parsed
-                prefs.edit().putString(KEY_RULES_JSON, body).apply()
+                prefs.edit()
+                    .putString(KEY_RULES_JSON, body)
+                    .putLong(KEY_LAST_CHECK, System.currentTimeMillis())
+                    .apply()
 
                 RefreshResult(
                     ok = true,
