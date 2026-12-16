@@ -11,7 +11,7 @@ import java.util.concurrent.TimeUnit
 object ParserConfig {
 
     private const val PREFS_NAME = "lich_tau_prefs"
-    private const val KEY_RULES_JSON = "parser_rules_cache_v1"
+    private const val KEY_RULES_JSON = "parser_rules_cache_v2"
     private const val DEFAULT_REPO = "tranthanhduy27042002-glitch/LichTauTPHCM"
 
     data class Rules(
@@ -38,8 +38,8 @@ object ParserConfig {
 
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(10, TimeUnit.SECONDS)
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
@@ -51,7 +51,7 @@ object ParserConfig {
 
     fun defaultRules(): Rules {
         return Rules(
-            rulesVersion = "1.6.0-local",
+            rulesVersion = "1.7.0-local",
             announcement = "",
             autoSyncMinutes = 15,
             sortMode = "az",
@@ -125,21 +125,11 @@ object ParserConfig {
 
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) {
-                    return RefreshResult(
-                        ok = false,
-                        updated = false,
-                        version = current.rulesVersion,
-                        message = "HTTP ${resp.code}"
-                    )
+                    return RefreshResult(false, false, current.rulesVersion, "HTTP ${resp.code}")
                 }
                 val body = resp.body?.string()?.trim() ?: ""
                 if (!body.startsWith("{")) {
-                    return RefreshResult(
-                        ok = false,
-                        updated = false,
-                        version = current.rulesVersion,
-                        message = "JSON không hợp lệ"
-                    )
+                    return RefreshResult(false, false, current.rulesVersion, "JSON không hợp lệ")
                 }
 
                 val json = JSONObject(body)
@@ -159,12 +149,7 @@ object ParserConfig {
                 )
             }
         } catch (e: Exception) {
-            RefreshResult(
-                ok = false,
-                updated = false,
-                version = current.rulesVersion,
-                message = e.message ?: "Không tải được cấu hình"
-            )
+            RefreshResult(false, false, current.rulesVersion, e.message ?: "Không tải được cấu hình")
         }
     }
 
