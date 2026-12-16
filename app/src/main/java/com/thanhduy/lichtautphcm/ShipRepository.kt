@@ -314,6 +314,53 @@ object ShipRepository {
         return nonAlnumRegex.replace(normNumbers, "")
     }
 
+    private fun extractRouteDestination(route: String): String {
+        val trimmed = route.trim()
+        if (trimmed.isEmpty()) return ""
+        return if (trimmed.contains("→")) trimmed.substringAfterLast("→").trim() else trimmed
+    }
+
+    fun normalizeRouteCore(route: String): String {
+        val dest = extractRouteDestination(route)
+        if (dest.isEmpty()) return ""
+        var s = stripVietnameseDiacritics(dest)
+        s = s.replace("cau cang", " ")
+            .replace("ben cang", " ")
+            .replace("cang quoc te", " ")
+            .replace("cang", " ")
+            .replace("ben phao", " ")
+            .replace("ben", " ")
+            .replace("cau", " ")
+            .replace("phao", " ")
+            .replace("khu neo", " ")
+            .replace("neo dau", " ")
+            .replace("neo", " ")
+        s = leadingZeroNumberRegex.replace(s, "$1")
+        return nonAlnumRegex.replace(s, "")
+    }
+
+    /**
+     * Checks whether two route/berth strings refer to the same berth/port call (or one is missing).
+     * Prevents false "Đổi giờ" alerts when a ship calls two different terminals (e.g. CẦU CẢNG SITV vs TAN.T.2).
+     */
+    fun areRoutesCompatible(routeA: String, routeB: String): Boolean {
+        val a = normalizeRouteCore(routeA)
+        val b = normalizeRouteCore(routeB)
+        if (a.isEmpty() || b.isEmpty()) return true
+        if (a == b) return true
+        val shorter = if (a.length <= b.length) a else b
+        val longer = if (a.length <= b.length) b else a
+        if (shorter.length >= 3 && longer.contains(shorter)) return true
+        // Token overlap check on meaningful words (length >= 2)
+        val stopWords = setOf("cau", "cang", "ben", "phao", "neo", "quoc", "te", "vt", "khu", "thi", "cong", "so")
+        val tokA = stripVietnameseDiacritics(extractRouteDestination(routeA))
+            .split(Regex("[^a-z0-9]+")).filter { it.length >= 2 && !stopWords.contains(it) }.toSet()
+        val tokB = stripVietnameseDiacritics(extractRouteDestination(routeB))
+            .split(Regex("[^a-z0-9]+")).filter { it.length >= 2 && !stopWords.contains(it) }.toSet()
+        if (tokA.isNotEmpty() && tokB.isNotEmpty() && tokA.any { tokB.contains(it) }) return true
+        return false
+    }
+
     private fun cleanDisplayNameForMerge(cvName: String, htName: String): String {
         val cvNoCs = trailingCallsignRegex.replace(cvName, "").trim()
         val htNoCs = trailingCallsignRegex.replace(htName, "").trim()
@@ -684,15 +731,19 @@ object ShipRepository {
         var oldDateKey = ht.optString("oldDateKey").ifBlank { cv.optString("oldDateKey") }
         var newDateKey = ht.optString("newDateKey").ifBlank { cv.optString("newDateKey") }
 
-        // If BOTH Cảng vụ (earlier planned time) & Hoa tiêu (updated live boarding time) have real times differing >= 60 min,
-        // automatically flag as rescheduled so user immediately sees yellow highlight & before/after date-time!
-        if (!isCancelled && !isRescheduled && cvReal && htReal && cvTime != htTime) {
+        val cvRouteRaw = cv.optString("route").trim()
+        val htRouteRaw = ht.optString("route").trim()
+        // Only flag cross-source time difference as rescheduled when BOTH sources refer to the SAME berth/call
+        // and differ by >= 60 min (avoids false yellow alerts from VT-vs-POB offset or different terminals!)
+        if (!isCancelled && !isRescheduled && cvReal && htReal && cvTime != htTime &&
+            areRoutesCompatible(cvRouteRaw, htRouteRaw)
+        ) {
             val cvMin = extractSortMinutes(cvTime)
             val htMin = extractSortMinutes(htTime)
             if (cvMin in 0..1439 && htMin in 0..1439) {
                 val linearDiff = abs(cvMin - htMin)
                 val circularDiff = minOf(linearDiff, 1440 - linearDiff)
-                if (circularDiff >= 30) {
+                if (circularDiff >= 60) {
                     isRescheduled = true
                     oldTime = cvTime
                     val span = resolveRescheduleDates(cv.optString("dateKey"), cvTime, htTime)

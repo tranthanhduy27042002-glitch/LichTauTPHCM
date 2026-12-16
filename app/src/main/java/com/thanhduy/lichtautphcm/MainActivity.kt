@@ -62,8 +62,8 @@ class MainActivity : AppCompatActivity() {
 
     private companion object {
         const val PREFS = "lich_tau_prefs"
-        const val K_CACHE = "ship_cache_v21"
-        const val K_TIME_HIST = "ship_time_hist_v3"
+        const val K_CACHE = "ship_cache_v22"
+        const val K_TIME_HIST = "ship_time_hist_v4"
         const val K_LAST_OTA_CHECK = "last_ota_check_ms"
         const val K_REPO = "ota_repo_v1"
         const val K_LIGHT = "light_theme_v1"
@@ -776,7 +776,8 @@ class MainActivity : AppCompatActivity() {
         val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         // Clean up any legacy cache keys so old yesterday Hoa tiêu data is completely wiped
         val ed = prefs.edit()
-        for (v in 1..20) ed.remove("ship_cache_v$v")
+        for (v in 1..21) ed.remove("ship_cache_v$v")
+        for (hv in 1..3) ed.remove("ship_time_hist_v$hv")
         ed.apply()
 
         val raw = prefs.getString(K_CACHE, null)
@@ -892,7 +893,6 @@ class MainActivity : AppCompatActivity() {
         val oldHist = runCatching { if (!histRaw.isNullOrBlank()) JSONObject(histRaw) else JSONObject() }.getOrDefault(JSONObject())
         val newHist = JSONObject()
 
-        // Keep only active Today/Tomorrow records (plus cross-day index records touching Today/Tomorrow)
         val oldKeys = oldHist.keys()
         while (oldKeys.hasNext()) {
             val k = oldKeys.next()
@@ -907,7 +907,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Collect all (dateKey|type|canon) keys present in THIS sync so we can detect true cross-day moves!
         val presentDayKeys = HashSet<String>()
         for (i in 0 until arr.length()) {
             val s = arr.optJSONObject(i) ?: continue
@@ -927,13 +926,13 @@ class MainActivity : AppCompatActivity() {
             val type = ship.optString("type", "in")
             val canon = ship.optString("canonKey").ifBlank { ShipRepository.canonicalShipKey(ship.optString("name")) }
             val curTime = ship.optString("time").trim()
+            val curRoute = ship.optString("route").trim()
             if (dateKey.isBlank() || canon.isBlank() || curTime.isBlank()) continue
 
             val dayKey = "$dateKey|$type|$canon"
             val xdayKey = "xday|$type|$canon"
             val prevRec = newHist.optJSONObject(dayKey)
             val prevXRec = newHist.optJSONObject(xdayKey)
-            // Skip placeholder 00:00 only when there is no prior real-time history and no explicit reschedule flag
             if (curTime == "00:00" && prevRec == null && !ship.optBoolean("isRescheduled", false)) continue
 
             var oldTimeVal = ship.optString("oldTime").trim()
@@ -943,28 +942,44 @@ class MainActivity : AppCompatActivity() {
 
             if (prevRec != null) {
                 val prevTime = prevRec.optString("lastTime", "").trim()
+                val prevRoute = prevRec.optString("route", "").trim()
                 val wasChanged = prevRec.optBoolean("changed", false)
                 val storedOldTime = prevRec.optString("oldTime", "").trim()
                 val storedOldDate = prevRec.optString("oldDateKey", "").trim()
                 val storedNewDate = prevRec.optString("newDateKey", "").trim()
+                val sameBerth = ShipRepository.areRoutesCompatible(prevRoute, curRoute)
 
-                if (prevTime.isNotBlank() && prevTime != curTime) {
-                    changed = true
-                    oldTimeVal = storedOldTime.ifBlank { prevTime }
-                    if (oldDateVal.isBlank()) oldDateVal = storedOldDate.ifBlank { dateKey }
-                    newDateVal = ""
-                } else if (wasChanged || changed) {
-                    changed = true
-                    if (oldTimeVal.isBlank()) oldTimeVal = storedOldTime
-                    if (oldDateVal.isBlank()) oldDateVal = storedOldDate
-                    if (newDateVal.isBlank()) newDateVal = storedNewDate
+                if (sameBerth) {
+                    if (prevTime.isNotBlank() && prevTime != curTime) {
+                        changed = true
+                        oldTimeVal = storedOldTime.ifBlank { prevTime }
+                        if (oldDateVal.isBlank()) oldDateVal = storedOldDate.ifBlank { dateKey }
+                        newDateVal = ""
+                    } else if (wasChanged || changed) {
+                        changed = true
+                        if (oldTimeVal.isBlank()) oldTimeVal = storedOldTime
+                        if (oldDateVal.isBlank()) oldDateVal = storedOldDate
+                        if (newDateVal.isBlank()) newDateVal = storedNewDate
+                    }
                 }
-            } else if (prevXRec != null) {
-                // Detect true cross-day move: ship disappeared from prevDateKey and now appears on dateKey!
+                // If berth changed completely (e.g. SITV -> TAN.T.2), it is a separate port call, NOT a reschedule!
+            } else if (prevXRec != null && !changed) {
+                // Cross-day reschedule ONLY when:
+                // 1) Ship disappeared from prevDate and now appears on dateKey (prevDate != dateKey)
+                // 2) Same berth/terminal (prevents SITV on 16/12 triggering false reschedule for TAN.T.2 on 17/12!)
+                // 3) Previous time was afternoon/evening (>= 12:00) moving to next day (not a 01:00 ship already berthed!)
                 val prevDate = prevXRec.optString("lastDateKey", "").trim()
                 val prevTime = prevXRec.optString("lastTime", "").trim()
+                val prevRoute = prevXRec.optString("route", "").trim()
                 val prevPresentNow = prevDate.isNotBlank() && presentDayKeys.contains("$prevDate|$type|$canon")
-                if (prevDate.isNotBlank() && prevDate != dateKey && !prevPresentNow && prevTime.isNotBlank()) {
+                val sameBerth = ShipRepository.areRoutesCompatible(prevRoute, curRoute)
+                val prevMin = ShipRepository.extractSortMinutes(prevTime)
+                val plausibleRollover = (prevDate < dateKey && prevMin in 720..1439) ||
+                    (prevDate > dateKey && prevMin in 0..720)
+
+                if (prevDate.isNotBlank() && prevDate != dateKey && !prevPresentNow &&
+                    prevTime.isNotBlank() && sameBerth && plausibleRollover
+                ) {
                     changed = true
                     oldTimeVal = prevXRec.optString("oldTime").trim().ifBlank { prevTime }
                     oldDateVal = prevXRec.optString("oldDateKey").trim().ifBlank { prevDate }
@@ -989,6 +1004,7 @@ class MainActivity : AppCompatActivity() {
                 val rec = JSONObject().apply {
                     put("lastDateKey", dateKey)
                     put("lastTime", curTime)
+                    put("route", curRoute)
                     put("oldTime", oldTimeVal)
                     put("oldDateKey", span.oldDateKey)
                     put("newDateKey", span.newDateKey)
@@ -1000,6 +1016,7 @@ class MainActivity : AppCompatActivity() {
                 val rec = JSONObject().apply {
                     put("lastDateKey", dateKey)
                     put("lastTime", curTime)
+                    put("route", curRoute)
                     put("oldTime", "")
                     put("oldDateKey", dateKey)
                     put("newDateKey", dateKey)
@@ -1263,6 +1280,7 @@ class MainActivity : AppCompatActivity() {
 
         var initScheduled = false
         var formSubmitted = false
+        var postbackCompleted = false
 
         fun postManaged(delayMs: Long, action: () -> Unit) {
             val r = Runnable {
@@ -1389,20 +1407,23 @@ class MainActivity : AppCompatActivity() {
                             ).filter { it.optString("dateKey") == tomorrowKey }
                         } else emptyList()
 
-                        val todaySigs = shipsSnapshot
-                            .filter { it.optString("dateKey") == todayKeySnap }
+                        // Compare STRICTLY against Today's Cảng vụ-only ships (never mixed CV+HT!)
+                        val todayCvSigs = shipsSnapshot
+                            .filter { it.optString("dateKey") == todayKeySnap && it.optBoolean("fromCangVu", false) }
                             .map { "${it.optString("canonKey")}|${it.optString("type")}|${it.optString("time")}" }
                             .toSet()
                         val overlap = tomParsed.count {
-                            todaySigs.contains("${it.optString("canonKey")}|${it.optString("type")}|${it.optString("time")}")
+                            todayCvSigs.contains("${it.optString("canonKey")}|${it.optString("type")}|${it.optString("time")}")
                         }
                         val overlapRatio = if (tomParsed.isEmpty()) 1.0 else overlap.toDouble() / tomParsed.size.toDouble()
-                        val liveConfirmed = liveVals.contains(tomFull) || liveVals.contains(tomDash) || liveVals.contains(tomIso)
                         val htmlConfirmed = html.contains(tomFull) || html.contains(tomIso)
-                        val notIdenticalEcho = !(overlapRatio >= 0.92 && tomParsed.size == todaySigs.size)
-                        val listChanged = todaySigs.isEmpty() || overlapRatio < 0.78
-
-                        val isGenuine = tomParsed.isNotEmpty() && notIdenticalEcho && (listChanged || liveConfirmed || htmlConfirmed)
+                        // NEVER trust liveVals (JS itself just typed tomFull into the input before the table reloaded!)
+                        // Require genuine table change (overlapRatio < 0.55) OR completed PostBack with non-echoed list!
+                        val isGenuine = tomParsed.isNotEmpty() && (
+                            (todayCvSigs.isEmpty() && postbackCompleted && htmlConfirmed) ||
+                                overlapRatio < 0.55 ||
+                                (postbackCompleted && overlapRatio < 0.72)
+                            )
 
                         if (isGenuine) {
                             val allowedKeep = setOf(todayKeySnap, tomorrowKey)
@@ -1484,6 +1505,7 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 } else {
+                    postbackCompleted = true
                     postManaged(550) { inspectWebView(isFinalAttempt = false) }
                     postManaged(1800) { inspectWebView(isFinalAttempt = true) }
                 }
@@ -1999,6 +2021,15 @@ class MainActivity : AppCompatActivity() {
 
         val details = ship.optJSONObject("details") ?: JSONObject()
         val displayRows = mutableListOf<Pair<String, String>>()
+        val sourceLabel = when {
+            ship.optBoolean("fromCangVu", false) && ship.optBoolean("fromPilotco", false) -> "Cảng vụ TP.HCM & Hoa tiêu Miền Nam"
+            ship.optBoolean("fromPilotco", false) -> "Hoa tiêu Miền Nam"
+            ship.optBoolean("fromCangVu", false) -> "Cảng vụ TP.HCM"
+            else -> ship.optString("source").trim()
+        }
+        if (sourceLabel.isNotBlank()) {
+            displayRows.add("Nguồn dữ liệu" to sourceLabel)
+        }
         val skipKeys = setOf("stt", "tt", "no", "no.", "n.", "n", "tên tàu", "tàu vào cảng", "tàu rời cảng", "tàu dời tại cảng")
 
         val keys = details.keys()
