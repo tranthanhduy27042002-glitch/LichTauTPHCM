@@ -11,8 +11,8 @@ android {
         applicationId = "com.thanhduy.lichtautphcm"
         minSdk = 26
         targetSdk = 35
-        versionCode = 27
-        versionName = "3.6.0"
+        versionCode = 28
+        versionName = "3.7.0"
         resourceConfigurations += listOf("vi", "en")
     }
 

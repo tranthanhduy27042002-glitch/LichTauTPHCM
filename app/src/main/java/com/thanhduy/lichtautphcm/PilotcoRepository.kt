@@ -568,7 +568,15 @@ object PilotcoRepository {
             if (tag == "script" || tag == "style" || tag == "noscript" || tag == "svg" || tag == "nav" || tag == "footer") {
                 return
             }
-            if (isSiteChromeOrTabBar(el, contextWindow)) return
+            if (isSiteChromeOrTabBar(el, contextWindow)) {
+                // Before skipping a tab bar, capture the active/selected tab's date if present!
+                if (insideDatedPaneDate == null) {
+                    extractActiveTabDate(el, contextWindow)?.let { activeDate ->
+                        runningDate = activeDate
+                    }
+                }
+                return
+            }
 
             val paneDate = paneDateMap[el] ?: insideDatedPaneDate
             val hiddenNow = insideHiddenPane || isElementHiddenOrInactivePane(el)
@@ -580,7 +588,7 @@ object PilotcoRepository {
             // Case 1: This element IS a leaf ship data table!
             val grid = leafShipTables[el]
             if (grid != null) {
-                val captionDate = el.selectFirst("caption")?.text()?.let { singleDateOrNull(it, contextWindow) }
+                val captionDate = el.selectFirst("caption")?.text()?.let { resolveScheduleHeadingDate(it, contextWindow) }
                 val bannerDate = detectTableBannerDate(grid, contextWindow)
                 val explicitDate = captionDate ?: bannerDate ?: effectivePaneDate
                 val inheritedDate = if (explicitDate == null) runningDate else null
@@ -611,41 +619,47 @@ object PilotcoRepository {
             // Case 2: Non-ship element (genuine schedule heading, 1-row banner <table>, <font>, <td>, <h1..h6>, etc.)
             val containsShipTable = el.select("table").any { it !== el && leafShipTables.containsKey(it) }
             if (!containsShipTable) {
-                // Never treat navigation `<a href="http...">` or `<a href="/...">` archive links as the date heading of the table below!
-                val isNavLink = tag == "a" && el.attr("href").trim().let { h ->
-                    h.isNotBlank() && !h.startsWith("#") && !h.startsWith("javascript", ignoreCase = true)
+                val rawText = when (tag) {
+                    "input" -> el.attr("value").trim()
+                    "select" -> el.selectFirst("option[selected]")?.text()?.trim().orEmpty()
+                    else -> el.text().trim()
                 }
-                if (!isNavLink) {
-                    val rawText = when (tag) {
-                        "input" -> el.attr("value").trim()
-                        "select" -> el.selectFirst("option[selected]")?.text()?.trim().orEmpty()
-                        else -> el.text().trim()
+                val lowRaw = rawText.lowercase(viLocale)
+                val hasScheduleCue = lowRaw.contains("ngày") || lowRaw.contains("kế hoạch") ||
+                    lowRaw.contains("điều động") || lowRaw.contains("lịch") ||
+                    lowRaw.contains("tàu") || lowRaw.contains("hôm nay") ||
+                    lowRaw.contains("hôm qua") || lowRaw.contains("ngày mai")
+
+                // Skip multi-link nav/archive anchors, but ALLOW article/schedule title links (`<h2><a>Kế hoạch ... 17/12/2026</a></h2>`)!
+                val isNavLink = if (tag == "a") {
+                    val href = el.attr("href").trim()
+                    val isExternalOrRoute = href.isNotBlank() && !href.startsWith("#") && !href.startsWith("javascript", ignoreCase = true)
+                    val pTag = el.parent()?.tagName()?.lowercase(Locale.US).orEmpty()
+                    val pCls = el.parent()?.className()?.lowercase(Locale.US).orEmpty()
+                    val inHeadingWrapper = pTag.startsWith("h") || pCls.contains("title") || pCls.contains("header") || pCls.contains("heading")
+                    val siblingLinks = el.parent()?.children()?.count { it.tagName().equals("a", ignoreCase = true) } ?: 0
+                    isExternalOrRoute && (!inHeadingWrapper && (!hasScheduleCue || siblingLinks >= 2))
+                } else {
+                    false
+                }
+
+                if (!isNavLink && rawText.length in 4..260) {
+                    val isScheduleContext = tag.startsWith("h") || tag == "caption" || tag == "strong" || tag == "b" ||
+                        tag == "font" || tag == "th" || tag == "td" || tag == "p" || tag == "div" ||
+                        tag == "span" || tag == "button" || tag == "header" || tag == "a"
+                    val resolvedHeadingDate = resolveScheduleHeadingDate(
+                        rawText,
+                        contextWindow,
+                        allowShortSlash = hasScheduleCue
+                    )
+                    if (isScheduleContext && resolvedHeadingDate != null && effectivePaneDate == null) {
+                        val hasFullFourDigitYear = fullDateRegex.containsMatchIn(rawText) || isoDateRegex.containsMatchIn(rawText)
+                        if (hasScheduleCue || (rawText.length <= 65 && hasFullFourDigitYear)) {
+                            runningDate = resolvedHeadingDate
+                        }
                     }
-                    if (rawText.length in 4..240) {
-                        val lowRaw = rawText.lowercase(viLocale)
-                        val isScheduleContext = tag.startsWith("h") || tag == "caption" || tag == "strong" || tag == "b" ||
-                            tag == "font" || tag == "th" || tag == "td" || tag == "p" || tag == "div" || tag == "span" || tag == "button"
-                        val hasScheduleCue = lowRaw.contains("ngày") || lowRaw.contains("kế hoạch") ||
-                            lowRaw.contains("điều động") || lowRaw.contains("lịch") ||
-                            lowRaw.contains("tàu") || lowRaw.contains("hôm nay") ||
-                            lowRaw.contains("hôm qua") || lowRaw.contains("ngày mai")
-                        // Require FULL 4-digit-year date OR explicit schedule cue (never random short "1.12" / "10-12"!)
-                        val ds = extractDistinctDates(
-                            rawText,
-                            contextWindow,
-                            allowShortSlash = hasScheduleCue,
-                            allowCompactDigits = false
-                        )
-                        if (isScheduleContext && ds.size == 1 && effectivePaneDate == null) {
-                            val hasFullFourDigitYear = fullDateRegex.containsMatchIn(rawText) || isoDateRegex.containsMatchIn(rawText)
-                            // Accept if explicit schedule cue OR compact heading (<= 60 chars) containing a full 4-digit-year date (e.g. "17/12/2026" or "Thứ 5, 17/12/2026")!
-                            if (hasScheduleCue || (rawText.length <= 60 && hasFullFourDigitYear)) {
-                                runningDate = ds.first()
-                            }
-                        }
-                        detectMovementType(rawText)?.let { mt ->
-                            if (rawText.length <= 140) runningType = mt
-                        }
+                    detectMovementType(rawText)?.let { mt ->
+                        if (rawText.length <= 140) runningType = mt
                     }
                 }
                 if (el.children().isEmpty()) return
@@ -653,7 +667,7 @@ object PilotcoRepository {
                 // Element wraps ship tables — still inspect its ownText() for a direct label before its children!
                 val own = el.ownText().trim()
                 if (own.length in 4..220) {
-                    val foundOwnDate = singleDateOrNull(own, contextWindow)
+                    val foundOwnDate = resolveScheduleHeadingDate(own, contextWindow)
                     if (foundOwnDate != null && effectivePaneDate == null) {
                         runningDate = foundOwnDate
                     }
@@ -1081,6 +1095,44 @@ object PilotcoRepository {
         return if (ds.size == 1) ds.first() else null
     }
 
+    /**
+     * Resolves a schedule heading's target date:
+     * - Single date (e.g. "Kế hoạch ngày 17/12/2026") -> returns "2026-12-17".
+     * - Consecutive 2-day shift span (e.g. "Từ 17h00 ngày 16/12/2026 đến 17h00 ngày 17/12/2026") -> returns the primary target day "2026-12-17"!
+     * - Multi-day navigation bars (>= 3 dates or non-consecutive dates) -> returns null.
+     */
+    private fun resolveScheduleHeadingDate(
+        rawText: String?,
+        validWindow: Set<String>,
+        allowShortSlash: Boolean = true
+    ): String? {
+        if (rawText.isNullOrBlank()) return null
+        val ds = extractDistinctDates(rawText, validWindow, allowShortSlash = allowShortSlash, allowCompactDigits = false)
+        if (ds.size == 1) return ds.first()
+        if (ds.size == 2) {
+            val low = rawText.lowercase(viLocale)
+            val hasSpanCue = low.contains("kế hoạch") || low.contains("điều động") || low.contains("lịch") ||
+                low.contains("từ") || low.contains("đến") || low.contains("đêm") || low.contains("ngày")
+            if (hasSpanCue) {
+                val sorted = ds.sorted()
+                val d1 = sorted[0]
+                val d2 = sorted[1]
+                if (ShipRepository.addDaysToDateKey(d1, 1) == d2) {
+                    return d2
+                }
+            }
+        }
+        return null
+    }
+
+    private fun extractActiveTabDate(tabBarEl: Element, contextWindow: Set<String>): String? {
+        for (item in tabBarEl.select(".active, .current, .selected, [aria-selected=true]")) {
+            val ds = extractDistinctDates(item.text(), contextWindow, allowShortSlash = true)
+            if (ds.size == 1) return ds.first()
+        }
+        return null
+    }
+
     private fun extractDateFromAttributes(el: Element, contextWindow: Set<String>): String? {
         val attrs = listOf(
             el.attr("data-date"),
@@ -1101,12 +1153,21 @@ object PilotcoRepository {
     private fun detectSinglePageDate(doc: Document, contextWindow: Set<String>): String? {
         val body = doc.body() ?: return null
         val allDates = LinkedHashSet<String>()
-        for (el in body.select("h1, h2, h3, h4, h5, caption, strong, b, .title, .page-title, .active, input[value], option[selected]")) {
+        for (el in body.select("h1, h2, h3, h4, h5, caption, strong, b, font, p, span, td, th, div, a, .title, .page-title, .active, input[value], option[selected]")) {
             if (el.select("table").any { it !== el }) continue
-            val t = if (el.tagName().equals("input", ignoreCase = true)) el.attr("value") else el.text()
-            if (t.length in 4..200) {
-                allDates.addAll(extractDistinctDates(t, contextWindow, allowShortSlash = true))
+            val tag = el.tagName().lowercase(Locale.US)
+            if (tag == "a" && !el.hasClass("active") && !el.hasClass("current")) {
+                val pTag = el.parent()?.tagName()?.lowercase(Locale.US).orEmpty()
+                val lowT = el.text().lowercase(viLocale)
+                if (!pTag.startsWith("h") && !lowT.contains("kế hoạch") && !lowT.contains("điều động")) continue
             }
+            val t = if (tag == "input") el.attr("value").trim() else el.text().trim()
+            if (t.length !in 4..220) continue
+            val low = t.lowercase(viLocale)
+            val hasCue = low.contains("ngày") || low.contains("kế hoạch") || low.contains("điều động") ||
+                low.contains("lịch") || el.hasClass("active") || tag.startsWith("h") || tag == "caption" || tag == "strong" || tag == "b"
+            if (!hasCue && !fullDateRegex.containsMatchIn(t) && !isoDateRegex.containsMatchIn(t)) continue
+            resolveScheduleHeadingDate(t, contextWindow, allowShortSlash = hasCue)?.let { allDates.add(it) }
         }
         return if (allDates.size == 1) allDates.first() else null
     }
@@ -1306,7 +1367,7 @@ object PilotcoRepository {
             if (distinct.isEmpty()) continue
             val joined = distinct.joinToString(" ")
             if (joined.length in 5..220 && (row.physicalCellCount <= 3 || distinct.size <= 3 || row.thCount >= 1)) {
-                singleDateOrNull(joined, contextWindow)?.let { return it }
+                resolveScheduleHeadingDate(joined, contextWindow)?.let { return it }
             }
         }
         return null

@@ -62,7 +62,7 @@ class MainActivity : AppCompatActivity() {
 
     private companion object {
         const val PREFS = "lich_tau_prefs"
-        const val K_CACHE = "ship_cache_v23"
+        const val K_CACHE = "ship_cache_v24"
         const val K_TIME_HIST = "ship_time_hist_v4"
         const val K_LAST_OTA_CHECK = "last_ota_check_ms"
         const val K_REPO = "ota_repo_v1"
@@ -784,7 +784,7 @@ class MainActivity : AppCompatActivity() {
         val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         // Clean up any legacy cache keys so old yesterday Hoa tiêu data is completely wiped
         val ed = prefs.edit()
-        for (v in 1..22) ed.remove("ship_cache_v$v")
+        for (v in 1..23) ed.remove("ship_cache_v$v")
         for (hv in 1..3) ed.remove("ship_time_hist_v$hv")
         ed.apply()
 
@@ -1124,6 +1124,35 @@ class MainActivity : AppCompatActivity() {
         }
         val ships = data.optJSONArray("ships")
         if (ships != null && ships.length() > 0) {
+            val todayKey = currentTodayKey
+            val newList = mutableListOf<JSONObject>()
+            for (i in 0 until ships.length()) {
+                ships.optJSONObject(i)?.let { newList.add(it) }
+            }
+
+            // If pilotcosouth.vn rotated its front page to Tomorrow (17/12) so fresh sync has 0 Today Hoa tiêu ships,
+            // preserve Today's (16/12) Hoa tiêu ships already synced earlier today (automatically cleared at 00:00!).
+            val hasNewHtToday = data.optInt("rawPilotcoTodayCount", -1) > 0 ||
+                newList.any { it.optString("dateKey") == todayKey && it.optBoolean("fromPilotco", false) }
+            val prevTodayHt = if (!hasNewHtToday) {
+                cachedShips.filter { it.optString("dateKey") == todayKey && it.optBoolean("fromPilotco", false) }
+                    .map { JSONObject(it.toString()) }
+            } else {
+                emptyList()
+            }
+
+            if (prevTodayHt.isNotEmpty()) {
+                val newCvAll = newList.filter { it.optBoolean("fromCangVu", false) }
+                val newHtTomorrow = newList.filter {
+                    it.optBoolean("fromPilotco", false) && it.optString("dateKey") != todayKey
+                }
+                val reMerged = ShipRepository.mergeAndDeduplicate(newCvAll, prevTodayHt + newHtTomorrow)
+                val reArr = JSONArray()
+                for (item in reMerged) reArr.put(item)
+                data.put("ships", reArr)
+                data.put("rawPilotcoTodayCount", prevTodayHt.size)
+            }
+
             stateJson = data
             purgeYesterdayFromState(persistToDisk = true)
         } else {

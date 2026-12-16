@@ -470,6 +470,8 @@ object ShipRepository {
         val ships = JSONArray()
         for (item in merged) ships.put(item)
 
+        val cvTodayCount = cangvuList.count { it.optString("dateKey") == todayKey }
+        val htTodayCount = pilotcoList.count { it.optString("dateKey") == todayKey }
         val cvTomCount = cangvuList.count { it.optString("dateKey") == tomorrowKey }
         val htTomCount = pilotcoList.count { it.optString("dateKey") == tomorrowKey }
 
@@ -479,6 +481,8 @@ object ShipRepository {
             put("tomorrowDualMode", dualTomorrow)
             put("rawCangVuCount", cangvuList.size)
             put("rawPilotcoCount", pilotcoList.size)
+            put("rawCangVuTodayCount", cvTodayCount)
+            put("rawPilotcoTodayCount", htTodayCount)
             put("rawCangVuTomorrowCount", cvTomCount)
             put("rawPilotcoTomorrowCount", htTomCount)
             put("ships", ships)
