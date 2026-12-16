@@ -970,8 +970,9 @@ object PilotcoRepository {
                 }.getOrNull()
                 if (links != null && links.isNotEmpty()) {
                     val txt = links.map { it.text().trim() }.filter { it.isNotEmpty() }.joinToString(" ")
-                    singleDateOrNull(txt, contextWindow)?.let {
-                        map[el] = it
+                    val foundDate = singleDateOrNull(txt, contextWindow)
+                    if (foundDate != null) {
+                        map[el] = foundDate
                         continue
                     }
                 }
