@@ -33,6 +33,8 @@ object ShipRepository {
     private val isoDateRegex = Regex("""(?<!\d)(20\d{2})[/\-.](\d{1,2})[/\-.](\d{1,2})(?!\d)""")
     private val shortDateRegex = Regex("""(?<!\d)(\d{1,2})/(\d{1,2})(?!\d)""")
     private val timeRegex = Regex("""(?<!\d)([01]?\d|2[0-3])[:hH]([0-5]\d)(?!\d)""")
+    private val fourDigitTimeRegex = Regex("""(?<!\d)([01]\d|2[0-3])([0-5]\d)(?!\d)""")
+    private val safeIdRegex = Regex("""^[A-Za-z0-9_-]+$""")
 
     private val client: OkHttpClient by lazy {
         val trustAll = object : X509TrustManager {
@@ -86,7 +88,7 @@ object ShipRepository {
         try {
             val list = fetchPilotcoMultiDay(todayKey, tomorrowKey)
             pilotcoCount = list.size
-            list.forEach { ships.put(it) }
+            for (item in list) ships.put(item)
         } catch (e: Exception) {
             errors.put("Hoa tiêu Miền Nam: ${e.message ?: "Lỗi kết nối"}")
         }
@@ -94,7 +96,7 @@ object ShipRepository {
         try {
             val list = fetchCangVuDirect(todayKey, tomorrowKey)
             cangvuCount = list.size
-            list.forEach { ships.put(it) }
+            for (item in list) ships.put(item)
         } catch (e: Exception) {
             errors.put("Cảng vụ TP.HCM: ${e.message ?: "Lỗi kết nối"}")
         }
@@ -114,16 +116,8 @@ object ShipRepository {
         val combined = mutableListOf<JSONObject>()
         val seen = HashSet<String>()
 
-        fun addUnique(items: List<JSONObject>) {
-            for (item in items) {
-                val k = buildDedupKey(item)
-                if (seen.add(k)) combined.add(item)
-            }
-        }
+        appendUnique(combined, seen, parseHtmlTables(html, "Hoa tiêu Miền Nam", defaultDateKey = todayKey))
 
-        addUnique(parseHtmlTables(html, "Hoa tiêu Miền Nam", defaultDateKey = todayKey))
-
-        // Follow date links on page (e.g., tomorrow / next day tab links) if tomorrow not yet found
         val hasTomorrow = combined.any { it.optString("dateKey") == tomorrowKey }
         if (!hasTomorrow) {
             val doc = Jsoup.parse(html, URL_PILOTCO)
@@ -141,7 +135,7 @@ object ShipRepository {
                 if (url.startsWith("http") && url != URL_PILOTCO) {
                     runCatching {
                         val subHtml = downloadHtml(url)
-                        addUnique(parseHtmlTables(subHtml, "Hoa tiêu Miền Nam", defaultDateKey = tomorrowKey))
+                        appendUnique(combined, seen, parseHtmlTables(subHtml, "Hoa tiêu Miền Nam", defaultDateKey = tomorrowKey))
                     }
                 }
             }
@@ -153,15 +147,8 @@ object ShipRepository {
         val combined = mutableListOf<JSONObject>()
         val seen = HashSet<String>()
 
-        fun addUnique(items: List<JSONObject>) {
-            for (item in items) {
-                val k = buildDedupKey(item)
-                if (seen.add(k)) combined.add(item)
-            }
-        }
-
         val html = downloadHtml(URL_CANGVU)
-        addUnique(parseHtmlTables(html, "Cảng vụ TP.HCM", defaultDateKey = todayKey))
+        appendUnique(combined, seen, parseHtmlTables(html, "Cảng vụ TP.HCM", defaultDateKey = todayKey))
 
         val doc = Jsoup.parse(html, URL_CANGVU)
         if (combined.isEmpty()) {
@@ -170,7 +157,7 @@ object ShipRepository {
                 if (src.startsWith("http")) {
                     runCatching {
                         val subHtml = downloadHtml(src)
-                        addUnique(parseHtmlTables(subHtml, "Cảng vụ TP.HCM", defaultDateKey = todayKey))
+                        appendUnique(combined, seen, parseHtmlTables(subHtml, "Cảng vụ TP.HCM", defaultDateKey = todayKey))
                     }
                 }
             }
@@ -179,11 +166,10 @@ object ShipRepository {
         if (combined.isEmpty()) {
             runCatching {
                 val planHtml = downloadHtml(URL_CANGVU_PLAN)
-                addUnique(parseHtmlTables(planHtml, "Cảng vụ TP.HCM", defaultDateKey = todayKey))
+                appendUnique(combined, seen, parseHtmlTables(planHtml, "Cảng vụ TP.HCM", defaultDateKey = todayKey))
             }
         }
 
-        // Follow explicit tomorrow links on Cảng vụ page if present
         if (combined.none { it.optString("dateKey") == tomorrowKey }) {
             val tomShort = formatDateShort(tomorrowKey)
             val tomFull = formatDateFull(tomorrowKey)
@@ -199,13 +185,21 @@ object ShipRepository {
                 if (url.startsWith("http") && url != URL_CANGVU) {
                     runCatching {
                         val subHtml = downloadHtml(url)
-                        addUnique(parseHtmlTables(subHtml, "Cảng vụ TP.HCM", defaultDateKey = tomorrowKey))
+                        appendUnique(combined, seen, parseHtmlTables(subHtml, "Cảng vụ TP.HCM", defaultDateKey = tomorrowKey))
                     }
                 }
             }
         }
 
         return combined
+    }
+
+    private fun appendUnique(target: MutableList<JSONObject>, seen: HashSet<String>, items: List<JSONObject>) {
+        for (item in items) {
+            if (seen.add(buildDedupKey(item))) {
+                target.add(item)
+            }
+        }
     }
 
     private fun buildDedupKey(item: JSONObject): String {
@@ -267,28 +261,38 @@ object ShipRepository {
         if (text.isNullOrBlank()) return null
         val clean = text.trim()
 
-        isoDateRegex.find(clean)?.let { m ->
-            val y = m.groupValues[1].toIntOrNull() ?: return@let
-            val mo = m.groupValues[2].toIntOrNull() ?: return@let
-            val d = m.groupValues[3].toIntOrNull() ?: return@let
-            toDateKey(y, mo, d)?.let { return it }
+        val isoMatch = isoDateRegex.find(clean)
+        if (isoMatch != null) {
+            val y = isoMatch.groupValues[1].toIntOrNull()
+            val mo = isoMatch.groupValues[2].toIntOrNull()
+            val d = isoMatch.groupValues[3].toIntOrNull()
+            if (y != null && mo != null && d != null) {
+                val res = toDateKey(y, mo, d)
+                if (res != null) return res
+            }
         }
 
-        fullDateRegex.find(clean)?.let { m ->
-            val d = m.groupValues[1].toIntOrNull() ?: return@let
-            val mo = m.groupValues[2].toIntOrNull() ?: return@let
-            var y = m.groupValues[3].toIntOrNull() ?: return@let
-            if (y < 100) y += 2000
-            toDateKey(y, mo, d)?.let { return it }
+        val fullMatch = fullDateRegex.find(clean)
+        if (fullMatch != null) {
+            val d = fullMatch.groupValues[1].toIntOrNull()
+            val mo = fullMatch.groupValues[2].toIntOrNull()
+            var y = fullMatch.groupValues[3].toIntOrNull()
+            if (d != null && mo != null && y != null) {
+                if (y < 100) y += 2000
+                val res = toDateKey(y, mo, d)
+                if (res != null) return res
+            }
         }
 
         if (allowShortDate) {
-            shortDateRegex.find(clean)?.let { m ->
-                val d = m.groupValues[1].toIntOrNull() ?: return@let
-                val mo = m.groupValues[2].toIntOrNull() ?: return@let
-                if (d in 1..31 && mo in 1..12) {
+            val shortMatch = shortDateRegex.find(clean)
+            if (shortMatch != null) {
+                val d = shortMatch.groupValues[1].toIntOrNull()
+                val mo = shortMatch.groupValues[2].toIntOrNull()
+                if (d != null && mo != null && d in 1..31 && mo in 1..12) {
                     val y = inferYearForShortDate(mo)
-                    toDateKey(y, mo, d)?.let { return it }
+                    val res = toDateKey(y, mo, d)
+                    if (res != null) return res
                 }
             }
         }
@@ -316,11 +320,16 @@ object ShipRepository {
     }
 
     private fun findContextTypeForTable(table: Element): String? {
-        table.selectFirst("caption")?.text()?.let { detectSectionType(it)?.let { t -> return t } }
+        val cap = table.selectFirst("caption")?.text()
+        if (cap != null) {
+            val t = detectSectionType(cap)
+            if (t != null) return t
+        }
         var prev = table.previousElementSibling()
         var steps = 0
         while (prev != null && steps < 5) {
-            detectSectionType(prev.text())?.let { return it }
+            val t = detectSectionType(prev.text())
+            if (t != null) return t
             prev = prev.previousElementSibling()
             steps++
         }
@@ -329,7 +338,8 @@ object ShipRepository {
         while (parent != null && pSteps < 3) {
             val heading = parent.selectFirst("h1, h2, h3, h4, h5, .panel-heading, .card-header, .title, strong")
             if (heading != null) {
-                detectSectionType(heading.text())?.let { return it }
+                val t = detectSectionType(heading.text())
+                if (t != null) return t
             }
             parent = parent.parent()
             pSteps++
@@ -338,44 +348,60 @@ object ShipRepository {
     }
 
     private fun findContextDateForTable(doc: Document, table: Element): String? {
-        table.selectFirst("caption")?.text()?.let { extractDateKey(it)?.let { d -> return d } }
+        val cap = table.selectFirst("caption")?.text()
+        if (cap != null) {
+            val d = extractDateKey(cap)
+            if (d != null) return d
+        }
 
-        // Check Bootstrap / HTML tab pane association (e.g. <div id="tab-17-12"> linked by <a href="#tab-17-12">17/12/2026</a>)
         var ancestor: Element? = table.parent()
         var depth = 0
         while (ancestor != null && depth < 6) {
             val id = ancestor.id().trim()
             if (id.isNotEmpty()) {
-                extractDateKey(id)?.let { return it }
-                val tabLinks = doc.select("a[href=#$id], [data-target=#$id], [data-bs-target=#$id], [aria-controls=$id]")
-                for (tab in tabLinks) {
-                    extractDateKey(tab.text())?.let { return it }
+                val fromId = extractDateKey(id)
+                if (fromId != null) return fromId
+                if (safeIdRegex.matches(id)) {
+                    val tabLinks = runCatching {
+                        doc.select("a[href=\"#$id\"], [data-target=\"#$id\"], [data-bs-target=\"#$id\"], [aria-controls=\"$id\"]")
+                    }.getOrNull()
+                    if (tabLinks != null) {
+                        for (tab in tabLinks) {
+                            val d = extractDateKey(tab.text())
+                            if (d != null) return d
+                        }
+                    }
                 }
             }
             val dataDate = ancestor.attr("data-date").ifBlank { ancestor.attr("data-day") }
             if (dataDate.isNotBlank()) {
-                extractDateKey(dataDate)?.let { return it }
+                val d = extractDateKey(dataDate)
+                if (d != null) return d
             }
             ancestor = ancestor.parent()
             depth++
         }
 
-        // Check preceding siblings
         var prev = table.previousElementSibling()
         var steps = 0
         while (prev != null && steps < 6) {
-            extractDateKey(prev.text())?.let { return it }
+            val d = extractDateKey(prev.text())
+            if (d != null) return d
             prev = prev.previousElementSibling()
             steps++
         }
 
-        // Check parent container headings
         var parent = table.parent()
         var pSteps = 0
         while (parent != null && pSteps < 4) {
-            val headings = parent.select("> h1, > h2, > h3, > h4, > h5, > .panel-heading, > .card-header, > .title, > p, > div > strong")
-            for (h in headings) {
-                extractDateKey(h.text())?.let { return it }
+            for (child in parent.children()) {
+                val tag = child.tagName().lowercase(Locale.US)
+                if (tag == "h1" || tag == "h2" || tag == "h3" || tag == "h4" || tag == "h5" || tag == "p" ||
+                    child.hasClass("panel-heading") || child.hasClass("card-header") || child.hasClass("title")
+                ) {
+                    val d = extractDateKey(child.text())
+                    if (d != null) return d
+                }
             }
             parent = parent.parent()
             pSteps++
@@ -385,10 +411,19 @@ object ShipRepository {
     }
 
     private fun findPageDefaultDate(doc: Document): String? {
-        doc.selectFirst("input[type=date][value]")?.attr("value")?.let { extractDateKey(it)?.let { d -> return d } }
-        doc.selectFirst(".nav-tabs .active, .tab.active, .active[data-date]")?.text()?.let { extractDateKey(it)?.let { d -> return d } }
+        val dateInput = doc.selectFirst("input[type=date][value]")?.attr("value")
+        if (dateInput != null) {
+            val d = extractDateKey(dateInput)
+            if (d != null) return d
+        }
+        val activeTab = doc.selectFirst(".nav-tabs .active, .tab.active, .active[data-date]")?.text()
+        if (activeTab != null) {
+            val d = extractDateKey(activeTab)
+            if (d != null) return d
+        }
         for (h in doc.select("h1, h2, h3, .page-title, .title")) {
-            extractDateKey(h.text())?.let { return it }
+            val d = extractDateKey(h.text())
+            if (d != null) return d
         }
         return null
     }
@@ -429,7 +464,6 @@ object ShipRepository {
 
                 val rowJoined = rawCells.joinToString(" ").lowercase(viLocale)
 
-                // Merged section banner row (may specify date and/or move type)
                 if (rawCells.size <= 2) {
                     detectSectionType(rowJoined)?.let { currentType = it }
                     extractDateKey(rowJoined)?.let { currentDate = it }
@@ -475,14 +509,28 @@ object ShipRepository {
                 if (name.isBlank() || name.equals("tổng", ignoreCase = true) || name.matches(Regex("^\\d+$"))) continue
 
                 val rawDateField = pickField(alignedHeaders, rawCells, listOf("ngày", "date", "kế hoạch", "dự kiến", "pob", "eta", "etd", "thời gian", "t.g", "tg"))
-                val rowDateKey = extractDateKey(rawDateField, allowShortDate = true)
-                    ?: rawCells.firstNotNullOfOrNull { cell -> extractDateKey(cell, allowShortDate = false) }
-                    ?: rawCells.firstNotNullOfOrNull { cell ->
-                        if (timeRegex.containsMatchIn(cell) || cell.lowercase(viLocale).contains("ngày")) {
-                            extractDateKey(cell, allowShortDate = true)
-                        } else null
+                var rowDateKey = extractDateKey(rawDateField, allowShortDate = true)
+                if (rowDateKey == null) {
+                    for (cell in rawCells) {
+                        val found = extractDateKey(cell, allowShortDate = false)
+                        if (found != null) {
+                            rowDateKey = found
+                            break
+                        }
                     }
-                    ?: currentDate
+                }
+                if (rowDateKey == null) {
+                    for (cell in rawCells) {
+                        if (timeRegex.containsMatchIn(cell) || cell.lowercase(viLocale).contains("ngày")) {
+                            val found = extractDateKey(cell, allowShortDate = true)
+                            if (found != null) {
+                                rowDateKey = found
+                                break
+                            }
+                        }
+                    }
+                }
+                val finalDateKey = rowDateKey ?: currentDate
 
                 val rawTimeField = pickField(
                     alignedHeaders,
@@ -509,8 +557,8 @@ object ShipRepository {
 
                 val item = JSONObject().apply {
                     put("source", sourceName)
-                    put("dateKey", rowDateKey)
-                    put("dateDisplay", formatDateFull(rowDateKey))
+                    put("dateKey", finalDateKey)
+                    put("dateDisplay", formatDateFull(finalDateKey))
                     put("type", rowType)
                     put("name", name)
                     put("time", time)
@@ -520,25 +568,26 @@ object ShipRepository {
                     put("details", detailMap)
                 }
 
-                val dedupKey = buildDedupKey(item)
-                if (!seen.add(dedupKey)) continue
-                result.add(item)
+                if (seen.add(buildDedupKey(item))) {
+                    result.add(item)
+                }
             }
         }
         return result
     }
 
     private fun extractSortMinutes(timeStr: String): Int {
-        timeRegex.find(timeStr)?.let { m ->
-            val h = m.groupValues[1].toIntOrNull() ?: return 9999
-            val min = m.groupValues[2].toIntOrNull() ?: return 9999
-            return h * 60 + min
+        val m = timeRegex.find(timeStr)
+        if (m != null) {
+            val h = m.groupValues[1].toIntOrNull()
+            val min = m.groupValues[2].toIntOrNull()
+            if (h != null && min != null) return h * 60 + min
         }
-        val fourDigit = Regex("""(?<!\d)([01]\d|2[0-3])([0-5]\d)(?!\d)""").find(timeStr)
+        val fourDigit = fourDigitTimeRegex.find(timeStr)
         if (fourDigit != null) {
-            val h = fourDigit.groupValues[1].toIntOrNull() ?: return 9999
-            val min = fourDigit.groupValues[2].toIntOrNull() ?: return 9999
-            return h * 60 + min
+            val h = fourDigit.groupValues[1].toIntOrNull()
+            val min = fourDigit.groupValues[2].toIntOrNull()
+            if (h != null && min != null) return h * 60 + min
         }
         return 9999
     }
