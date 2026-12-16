@@ -1921,13 +1921,14 @@ object ShipRepository {
             var insideDataTable = false
             var p: Element? = el.parent()
             while (p != null) {
-                if (p.tagName().equals("table", ignoreCase = true) &&
-                    runCatching { getDirectTableRows(p).size >= 2 }.getOrDefault(false)
+                val curP = p
+                if (curP.tagName().equals("table", ignoreCase = true) &&
+                    runCatching { getDirectTableRows(curP).size >= 2 }.getOrDefault(false)
                 ) {
                     insideDataTable = true
                     break
                 }
-                p = p.parent()
+                p = curP.parent()
             }
             if (insideDataTable) continue
 
