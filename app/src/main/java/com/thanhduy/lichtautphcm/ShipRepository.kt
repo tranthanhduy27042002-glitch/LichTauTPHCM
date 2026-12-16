@@ -281,12 +281,17 @@ object ShipRepository {
         val ships = JSONArray()
         for (item in merged) ships.put(item)
 
+        val cvTomCount = cangvuList.count { it.optString("dateKey") == tomorrowKey }
+        val htTomCount = pilotcoList.count { it.optString("dateKey") == tomorrowKey }
+
         JSONObject().apply {
             put("updatedAt", nowVnTime())
             put("syncedDateKey", todayKey)
             put("tomorrowDualMode", dualTomorrow)
             put("rawCangVuCount", cangvuList.size)
             put("rawPilotcoCount", pilotcoList.size)
+            put("rawCangVuTomorrowCount", cvTomCount)
+            put("rawPilotcoTomorrowCount", htTomCount)
             put("ships", ships)
             put("errors", errors)
         }
@@ -625,7 +630,29 @@ object ShipRepository {
         return 0
     }
 
-    private fun submitFormForDate(doc: Document, pageUrl: String, targetDateKey: String, todayKey: String): String? {
+    private fun replaceTodayDateStrings(
+        rawValue: String,
+        todayKey: String,
+        todaySlash: String,
+        todayDash: String,
+        targetDateKey: String,
+        tomSlash: String,
+        tomDash: String
+    ): String {
+        var out = rawValue
+        if (out.contains(todaySlash)) out = out.replace(todaySlash, tomSlash)
+        if (out.contains(todayDash)) out = out.replace(todayDash, tomDash)
+        if (out.contains(todayKey)) out = out.replace(todayKey, targetDateKey)
+        return out
+    }
+
+    private fun submitFormCandidatesForDate(
+        doc: Document,
+        pageUrl: String,
+        targetDateKey: String,
+        todayKey: String
+    ): List<String> {
+        val results = mutableListOf<String>()
         val todaySlash = formatDateFull(todayKey)
         val todayDash = formatDateDash(todayKey)
         val tomSlash = formatDateFull(targetDateKey)
@@ -633,7 +660,7 @@ object ShipRepository {
         val tomDash = formatDateDash(targetDateKey)
 
         for (form in doc.select("form")) {
-            val inputs = form.select("input, select, button")
+            val inputs = form.select("input, select, button, textarea")
             var bestDateInput: Element? = null
             var bestDateInputIdx = -1
             var bestDateScore = 0
@@ -655,15 +682,15 @@ object ShipRepository {
                     ) continue
                     val curVal = el.attr("value").trim()
                     var score = 0
-                    if (type == "date") score += 10
-                    if (curVal.contains(todaySlash) || curVal.contains(todayDash) || curVal.contains(todayKey)) score += 14
-                    else if (fullDateRegex.containsMatchIn(curVal) || isoDateRegex.containsMatchIn(curVal)) score += 10
+                    if (type == "date") score += 12
+                    if (curVal.contains(todaySlash) || curVal.contains(todayDash) || curVal.contains(todayKey)) score += 18
+                    else if (fullDateRegex.containsMatchIn(curVal) || isoDateRegex.containsMatchIn(curVal)) score += 12
                     if (idLow.contains("ngay") || idLow.contains("date") || idLow.contains("day") ||
                         idLow.contains("tungay") || idLow.contains("tu_ngay") || idLow.contains("fromdate") ||
                         idLow.contains("calendar") || idLow.contains("lich")
-                    ) score += 7
+                    ) score += 8
                     score += nearDateLabelScore(el)
-                    if (idLow.contains("keyword") || idLow.contains("searchbox") || idLow.contains("txtkey")) score -= 8
+                    if (idLow.contains("keyword") || idLow.contains("searchbox") || idLow.contains("txtkey")) score -= 12
 
                     if (score > bestDateScore) {
                         bestDateScore = score
@@ -693,56 +720,10 @@ object ShipRepository {
             val actionRaw = form.attr("action").trim()
             val actionUrl = if (actionRaw.isBlank() || actionRaw == "#") pageUrl else resolveUrl(pageUrl, actionRaw).ifBlank { pageUrl }
             val method = form.attr("method").lowercase(Locale.US).ifBlank { "get" }
-
-            // Pick the EXACT submit button closest to bestDateInput (avoids site header search button!)
             val datePrefix = aspNetContainerPrefix(dateInputName)
-            var bestBtnEl: Element? = null
-            var bestBtnScore = Int.MIN_VALUE
 
-            for ((idx, el) in inputs.withIndex()) {
-                val tag = el.tagName().lowercase(Locale.US)
-                val name = el.attr("name").trim()
-                if (name.isEmpty() || el.hasAttr("disabled")) continue
-                val type = el.attr("type").lowercase(Locale.US)
-                val isSubmitCandidate = (tag == "input" && (type == "submit" || type == "image")) ||
-                    (tag == "button" && (type.isBlank() || type == "submit"))
-                if (!isSubmitCandidate) continue
-
-                val label = "${el.attr("value")} ${el.text()} ${el.id()} $name".lowercase(viLocale)
-                var score = 0
-                if (datePrefix.isNotEmpty() && name.startsWith(datePrefix)) score += 30
-                else if (dateInputName.isNotEmpty()) score += countSharedDollarSegments(dateInputName, name) * 8
-
-                if (bestDateInput != null) {
-                    val sameParent = el.parent() != null && el.parent() === bestDateInput.parent()
-                    val sameGrand = el.parent()?.parent() != null && el.parent()?.parent() === bestDateInput.parent()?.parent()
-                    if (sameParent) score += 20 else if (sameGrand) score += 12
-                    val dist = idx - bestDateInputIdx
-                    if (dist in 1..6) score += (10 - dist)
-                }
-
-                if (label.contains("tìm kiếm") || label.contains("tim kiem") || label.contains("xem") ||
-                    label.contains("tìm") || label.contains("lọc") || label.contains("search") ||
-                    label.contains("view") || label.contains("tra cứu") || label.contains("ok")
-                ) {
-                    score += 8
-                }
-                if (label.contains("header") || label.contains("top") || label.contains("menu") ||
-                    label.contains("login") || label.contains("newsletter") || label.contains("article") ||
-                    label.contains("tintuc") || label.contains("calendar") || label.contains("picker")
-                ) {
-                    score -= 15
-                }
-
-                if (score > bestBtnScore) {
-                    bestBtnScore = score
-                    bestBtnEl = el
-                }
-            }
-
-            val params = LinkedHashMap<String, String>()
-            var submitBtnAdded = false
-
+            // Build base form parameter map (updating date input + companion hidden/ClientState date fields)
+            val baseParams = LinkedHashMap<String, String>()
             for (el in inputs) {
                 val tag = el.tagName().lowercase(Locale.US)
                 val name = el.attr("name").trim()
@@ -752,22 +733,21 @@ object ShipRepository {
                     val type = el.attr("type").lowercase(Locale.US)
                     when (type) {
                         "checkbox", "radio" -> {
-                            if (el.hasAttr("checked")) params[name] = el.attr("value").ifBlank { "on" }
+                            if (el.hasAttr("checked")) baseParams[name] = el.attr("value").ifBlank { "on" }
                         }
-                        "submit" -> {
-                            if (el === bestBtnEl) {
-                                params[name] = el.attr("value").ifBlank { "Tìm kiếm" }
-                                submitBtnAdded = true
+                        "submit", "image", "button", "reset", "file" -> Unit
+                        "hidden" -> {
+                            val curVal = el.attr("value")
+                            val isCompanionDate = (datePrefix.isNotEmpty() && name.startsWith(datePrefix)) ||
+                                name.lowercase(Locale.US).contains("date") ||
+                                name.lowercase(Locale.US).contains("ngay") ||
+                                name.endsWith("_ClientState")
+                            baseParams[name] = if (isCompanionDate) {
+                                replaceTodayDateStrings(curVal, todayKey, todaySlash, todayDash, targetDateKey, tomSlash, tomDash)
+                            } else {
+                                curVal
                             }
                         }
-                        "image" -> {
-                            if (el === bestBtnEl) {
-                                params["$name.x"] = "12"
-                                params["$name.y"] = "12"
-                                submitBtnAdded = true
-                            }
-                        }
-                        "button", "reset", "file" -> Unit
                         else -> {
                             val idLow = "${el.id()} $name".lowercase(Locale.US)
                             val curVal = el.attr("value").trim()
@@ -775,7 +755,7 @@ object ShipRepository {
                                 curVal.contains(todaySlash) || curVal.contains(todayDash) || curVal.contains(todayKey) ||
                                     idLow.contains("den_ngay") || idLow.contains("denngay") || idLow.contains("todate")
                                 )
-                            params[name] = when {
+                            baseParams[name] = when {
                                 name == dateInputName -> targetFormatted
                                 isSecondDate -> formatDateMatchingSample(curVal.ifBlank { dateInputFormatSample }, targetDateKey)
                                 else -> curVal
@@ -784,35 +764,108 @@ object ShipRepository {
                     }
                 } else if (tag == "select") {
                     if (name == selectDateName) {
-                        params[name] = selectDateVal
+                        baseParams[name] = selectDateVal
                     } else {
                         val selOpt = el.selectFirst("option[selected]") ?: el.selectFirst("option")
                         if (selOpt != null) {
-                            params[name] = selOpt.attr("value").ifBlank { selOpt.text().trim() }
+                            baseParams[name] = selOpt.attr("value").ifBlank { selOpt.text().trim() }
                         }
                     }
-                } else if (tag == "button") {
-                    if (el === bestBtnEl) {
-                        params[name] = el.attr("value").ifBlank { el.text().trim() }
-                        submitBtnAdded = true
-                    }
+                } else if (tag == "textarea") {
+                    baseParams[name] = el.text()
                 }
             }
 
-            // ASP.NET __doPostBack fallback (LinkButton / AutoPostBack TextBox)
-            if (!submitBtnAdded && params.containsKey("__VIEWSTATE")) {
+            // Rank submit button candidates (NEVER let calendar <input type="image"> outscore "Tìm kiếm"!)
+            val scoredBtns = mutableListOf<Pair<Int, Element>>()
+            for ((idx, el) in inputs.withIndex()) {
+                val tag = el.tagName().lowercase(Locale.US)
+                val name = el.attr("name").trim()
+                if (name.isEmpty() || el.hasAttr("disabled")) continue
+                val type = el.attr("type").lowercase(Locale.US)
+                val isSubmitCandidate = (tag == "input" && (type == "submit" || type == "image")) ||
+                    (tag == "button" && (type.isBlank() || type == "submit"))
+                if (!isSubmitCandidate) continue
+
+                val visibleText = "${el.attr("value")} ${el.text()} ${el.attr("alt")} ${el.attr("title")}".lowercase(viLocale).trim()
+                val ident = "${el.id()} $name".lowercase(viLocale)
+                var score = 0
+
+                val hasExplicitSearchText = visibleText.contains("tìm kiếm") || visibleText.contains("tim kiem") ||
+                    visibleText.contains("xem") || visibleText.contains("lọc") ||
+                    visibleText.contains("search") || visibleText.contains("tra cứu") || visibleText == "tìm"
+
+                if (hasExplicitSearchText) score += 60
+                if (datePrefix.isNotEmpty() && name.startsWith(datePrefix)) score += 30
+                else if (dateInputName.isNotEmpty()) score += countSharedDollarSegments(dateInputName, name) * 8
+
+                if (bestDateInput != null) {
+                    val sameParent = el.parent() != null && el.parent() === bestDateInput.parent()
+                    val sameGrand = el.parent()?.parent() != null && el.parent()?.parent() === bestDateInput.parent()?.parent()
+                    val sameGreat = el.parent()?.parent()?.parent() != null &&
+                        el.parent()?.parent()?.parent() === bestDateInput.parent()?.parent()?.parent()
+                    if (sameParent) score += 16 else if (sameGrand) score += 14 else if (sameGreat) score += 10
+                    val dist = idx - bestDateInputIdx
+                    if (dist in 1..8) score += (10 - dist)
+                }
+
+                // Calendar icons next to date inputs are <input type="image"> without "tìm kiếm" text
+                if (type == "image" && !hasExplicitSearchText) score -= 45
+                if (ident.contains("cal") || ident.contains("picker") || ident.contains("popup") ||
+                    ident.contains("header") || ident.contains("top") || ident.contains("menu") ||
+                    ident.contains("login") || ident.contains("newsletter") || ident.contains("article") ||
+                    ident.contains("tintuc")
+                ) {
+                    score -= 25
+                }
+
+                scoredBtns.add(score to el)
+            }
+            scoredBtns.sortByDescending { it.first }
+
+            fun executeRequest(reqParams: Map<String, String>): String? {
+                return runCatching {
+                    if (method == "post") {
+                        postFormHtml(actionUrl, reqParams, pageUrl)
+                    } else {
+                        val httpUrlBuilder = actionUrl.toHttpUrlOrNull()?.newBuilder()
+                        if (httpUrlBuilder != null) {
+                            for ((k, v) in reqParams) httpUrlBuilder.setQueryParameter(k, v)
+                            downloadHtml(httpUrlBuilder.build().toString())
+                        } else null
+                    }
+                }.getOrNull()
+            }
+
+            // Candidate 1: Top scored submit button
+            if (scoredBtns.isNotEmpty() && scoredBtns[0].first > 0) {
+                val btnEl = scoredBtns[0].second
+                val p = LinkedHashMap(baseParams)
+                val bName = btnEl.attr("name").trim()
+                val bType = btnEl.attr("type").lowercase(Locale.US)
+                if (bType == "image") {
+                    p["$bName.x"] = "12"
+                    p["$bName.y"] = "12"
+                } else {
+                    p[bName] = btnEl.attr("value").ifBlank { btnEl.text().ifBlank { "Tìm kiếm" } }
+                }
+                executeRequest(p)?.takeIf { it.isNotBlank() }?.let { results.add(it) }
+            }
+
+            // Candidate 2: ASP.NET __doPostBack (LinkButton "Tìm kiếm" or AutoPostBack date input)
+            if (baseParams.containsKey("__VIEWSTATE")) {
                 var bestTarget = ""
                 var bestArg = ""
                 var bestLinkScore = 0
-                for (a in form.select("a[href*='__doPostBack'], input[onchange*='__doPostBack']")) {
-                    val txt = a.text().lowercase(viLocale)
-                    val attrStr = a.attr("href").ifBlank { a.attr("onchange") }
+                for (a in form.select("a[href*='__doPostBack'], input[onclick*='__doPostBack'], input[onchange*='__doPostBack'], button[onclick*='__doPostBack']")) {
+                    val txt = "${a.text()} ${a.attr("value")}".lowercase(viLocale).trim()
+                    val attrStr = a.attr("href").ifBlank { a.attr("onclick") }.ifBlank { a.attr("onchange") }
                     val m = doPostBackRegex.find(attrStr) ?: continue
                     val target = m.groupValues[1]
                     var lScore = 0
+                    if (txt.contains("tìm kiếm") || txt.contains("tim kiem") || txt.contains("xem") || txt.contains("lọc") || txt == "tìm") lScore += 40
                     if (datePrefix.isNotEmpty() && target.startsWith(datePrefix)) lScore += 25
                     if (a.attr("name") == dateInputName) lScore += 20
-                    if (txt.contains("tìm kiếm") || txt.contains("xem") || txt.contains("tìm") || txt.contains("lọc")) lScore += 10
                     if (lScore > bestLinkScore) {
                         bestLinkScore = lScore
                         bestTarget = target
@@ -820,28 +873,19 @@ object ShipRepository {
                     }
                 }
                 if (bestTarget.isNotEmpty()) {
-                    params["__EVENTTARGET"] = bestTarget
-                    params["__EVENTARGUMENT"] = bestArg
+                    val p = LinkedHashMap(baseParams)
+                    p["__EVENTTARGET"] = bestTarget
+                    p["__EVENTARGUMENT"] = bestArg
+                    executeRequest(p)?.takeIf { it.isNotBlank() }?.let { results.add(it) }
                 }
             }
 
-            val htmlRes = runCatching {
-                if (method == "post") {
-                    postFormHtml(actionUrl, params, pageUrl)
-                } else {
-                    val httpUrlBuilder = actionUrl.toHttpUrlOrNull()?.newBuilder()
-                    if (httpUrlBuilder != null) {
-                        for ((k, v) in params) httpUrlBuilder.setQueryParameter(k, v)
-                        downloadHtml(httpUrlBuilder.build().toString())
-                    } else {
-                        null
-                    }
-                }
-            }.getOrNull()
-
-            if (!htmlRes.isNullOrBlank()) return htmlRes
+            // Candidate 3: Fallback bare submit if no button matched
+            if (results.isEmpty()) {
+                executeRequest(baseParams)?.takeIf { it.isNotBlank() }?.let { results.add(it) }
+            }
         }
-        return null
+        return results
     }
 
     private fun tryFetchTomorrowFromPage(
@@ -858,16 +902,31 @@ object ShipRepository {
         val tomFull = formatDateFull(tomorrowKey)
         val tomDash = formatDateDash(tomorrowKey)
 
-        // Strategy 1: HTML <form> submission FIRST (primary mechanism on Cảng vụ Vishipel ASP.NET!)
-        val formHtml = submitFormForDate(doc, baseUrl, tomorrowKey, todayKey)
-        if (!formHtml.isNullOrBlank()) {
+        // Strategy 1: HTML <form> candidates (handles Vishipel ASP.NET POST, LinkButton __doPostBack, Telerik/hidden fields)
+        val formHtmlList = submitFormCandidatesForDate(doc, baseUrl, tomorrowKey, todayKey)
+        for (formHtml in formHtmlList) {
             val parsed = parseHtmlTables(formHtml, sourceName, defaultDateKey = tomorrowKey, preferDefaultDate = true)
             if (isGenuineTomorrowResult(formHtml, parsed, todaySigs, tomorrowKey)) {
                 return parsed.filter { it.optString("dateKey") == tomorrowKey }
             }
         }
 
-        // Strategy 2: Explicit <a href> link for Tomorrow
+        // Strategy 2: Check iframes inside page (some portals keep the date form inside an iframe)
+        for (iframe in doc.select("iframe[src]").take(2)) {
+            val src = iframe.absUrl("src").ifBlank { resolveUrl(baseUrl, iframe.attr("src")) }
+            if (src.startsWith("http") && src != baseUrl) {
+                val ifHtml = runCatching { downloadHtml(src) }.getOrNull() ?: continue
+                val ifDoc = Jsoup.parse(ifHtml, src)
+                for (formHtml in submitFormCandidatesForDate(ifDoc, src, tomorrowKey, todayKey)) {
+                    val parsed = parseHtmlTables(formHtml, sourceName, defaultDateKey = tomorrowKey, preferDefaultDate = true)
+                    if (isGenuineTomorrowResult(formHtml, parsed, todaySigs, tomorrowKey)) {
+                        return parsed.filter { it.optString("dateKey") == tomorrowKey }
+                    }
+                }
+            }
+        }
+
+        // Strategy 3: Explicit <a href> link for Tomorrow
         val candidateLinks = doc.select("a[href]").filter { a ->
             val t = a.text().lowercase(viLocale)
             val href = a.attr("href")
@@ -886,13 +945,14 @@ object ShipRepository {
             }
         }
 
-        // Strategy 3: Lightweight query parameter probes (?date= / ?ngay=)
+        // Strategy 4: Query parameter probes (?date= / ?ngay=)
         val baseHttp = baseUrl.toHttpUrlOrNull()
         if (baseHttp != null) {
             val probes = listOf(
                 "date" to tomFull,
                 "ngay" to tomFull,
-                "date" to tomorrowKey
+                "date" to tomorrowKey,
+                "ngay" to tomorrowKey
             )
             for ((paramKey, paramVal) in probes) {
                 val probeUrl = baseHttp.newBuilder().setQueryParameter(paramKey, paramVal).build().toString()

@@ -23,12 +23,15 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.webkit.CookieManager
 import android.webkit.SslErrorHandler
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.ProgressBar
@@ -54,7 +57,7 @@ class MainActivity : AppCompatActivity() {
 
     private companion object {
         const val PREFS = "lich_tau_prefs"
-        const val K_CACHE = "ship_cache_v8"
+        const val K_CACHE = "ship_cache_v9"
         const val K_TIME_HIST = "ship_time_hist_v1"
         const val K_LAST_OTA_CHECK = "last_ota_check_ms"
         const val K_REPO = "ota_repo_v1"
@@ -76,7 +79,8 @@ class MainActivity : AppCompatActivity() {
 
     private var stateJson = JSONObject()
     private var cachedShips = listOf<JSONObject>()
-    private var searchIndexMap = HashMap<JSONObject, String>()
+    private var nameIndexMap = HashMap<JSONObject, String>()
+    private var nameCompactMap = HashMap<JSONObject, String>()
     private var currentTodayKey = ShipRepository.getVnDateKey(0)
     private var selectedDateKey = currentTodayKey
     private var activeType = "in"
@@ -92,6 +96,8 @@ class MainActivity : AppCompatActivity() {
     private var otaLabel = ""
     private var otaNotes = ""
 
+    private lateinit var rootFrame: FrameLayout
+    private lateinit var hiddenWebHost: FrameLayout
     private lateinit var rootLayout: LinearLayout
     private lateinit var otaBanner: LinearLayout
     private lateinit var otaBannerTv: TextView
@@ -159,7 +165,7 @@ class MainActivity : AppCompatActivity() {
         selectedDateKey = currentTodayKey
 
         buildUi()
-        setContentView(rootLayout)
+        setContentView(rootFrame)
         ViewCompat.setOnApplyWindowInsetsListener(rootLayout) { v, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             v.setPadding(bars.left + dp(12), bars.top + dp(6), bars.right + dp(12), bars.bottom + dp(6))
@@ -209,6 +215,7 @@ class MainActivity : AppCompatActivity() {
             runCatching {
                 wv.stopLoading()
                 wv.onPause()
+                (wv.parent as? ViewGroup)?.removeView(wv)
                 wv.destroy()
             }
         }
@@ -284,10 +291,25 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun buildUi() {
+        rootFrame = FrameLayout(this)
+        hiddenWebHost = FrameLayout(this).apply {
+            visibility = View.INVISIBLE
+            alpha = 0f
+            isClickable = false
+            isFocusable = false
+        }
         rootLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(6), dp(12), dp(6))
         }
+        rootFrame.addView(hiddenWebHost, FrameLayout.LayoutParams(dp(1), dp(1)))
+        rootFrame.addView(
+            rootLayout,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
 
         // 1. OTA Banner
         otaBanner = LinearLayout(this).apply {
@@ -427,7 +449,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(10), dp(3), dp(4), dp(3))
         }
         searchInput = EditText(this).apply {
-            hint = "Tìm tên tàu, cầu bến, ETA..."
+            hint = "Nhập tên tàu..."
             textSize = 13f
             isSingleLine = true
             imeOptions = EditorInfo.IME_ACTION_SEARCH
@@ -662,27 +684,22 @@ class MainActivity : AppCompatActivity() {
 
     private fun rebuildShipListFromState() {
         val list = mutableListOf<JSONObject>()
-        val idxMap = HashMap<JSONObject, String>()
+        val nMap = HashMap<JSONObject, String>()
+        val cMap = HashMap<JSONObject, String>()
         val arr = stateJson.optJSONArray("ships")
         if (arr != null) {
             for (i in 0 until arr.length()) {
                 val s = arr.optJSONObject(i) ?: continue
                 list.add(s)
-                // Pre-compute normalized search text once for instant zero-lag filtering
-                val hay = ShipRepository.stripVietnameseDiacritics(
-                    s.optString("name") + " " +
-                        s.optString("route") + " " +
-                        s.optString("time") + " " +
-                        s.optString("spec") + " " +
-                        (if (s.optBoolean("isCancelled", false)) "huy cancel" else "") + " " +
-                        (if (s.optBoolean("isRescheduled", false)) "doi gio delay" else "") + " " +
-                        (s.optJSONObject("details")?.toString() ?: "")
-                )
-                idxMap[s] = hay
+                val cleanNorm = ShipRepository.stripVietnameseDiacritics(s.optString("name")).trim()
+                val compact = cleanNorm.replace(" ", "").replace("-", "")
+                nMap[s] = cleanNorm
+                cMap[s] = compact
             }
         }
         cachedShips = list
-        searchIndexMap = idxMap
+        nameIndexMap = nMap
+        nameCompactMap = cMap
     }
 
     private fun refreshAnnouncementBanner() {
@@ -809,8 +826,14 @@ class MainActivity : AppCompatActivity() {
                 val hasShips = (res.optJSONArray("ships")?.length() ?: 0) > 0
                 updateSyncButtonAppearance(if (hasShips) SYNC_SUCCESS else SYNC_ERROR)
 
+                val tomKey = ShipRepository.getVnDateKey(1)
+                val hasCvTomorrow = res.optInt("rawCangVuTomorrowCount", 0) > 0 ||
+                    cachedShips.any { it.optString("dateKey") == tomKey && it.optBoolean("fromCangVu", false) }
+
                 if (res.optInt("rawCangVuCount", 0) == 0 && res.optInt("rawPilotcoCount", 0) > 0) {
                     scrapeCangVuBg(res)
+                } else if (!hasCvTomorrow && !isProbingTomorrow && tomorrowWebProbedDate != tomKey) {
+                    probeTomorrowViaWebView(tomKey)
                 }
             }
         }
@@ -896,68 +919,112 @@ class MainActivity : AppCompatActivity() {
         renderShips()
 
         destroyHiddenScraper()
+        isProbingTomorrow = true
+
+        CookieManager.getInstance().setAcceptCookie(true)
         val wv = WebView(this).apply {
-            visibility = View.GONE
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
-            settings.userAgentString = "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36"
+            settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+            settings.userAgentString = "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
         }
         hiddenScraper = wv
+        hiddenWebHost.removeAllViews()
+        hiddenWebHost.addView(wv, FrameLayout.LayoutParams(dp(1), dp(1)))
 
+        val todayFull = ShipRepository.formatDateFull(currentTodayKey)
         val tomFull = ShipRepository.formatDateFull(tomorrowKey)
+        val tomDash = ShipRepository.formatDateDash(tomorrowKey)
         val tomShort = ShipRepository.formatDateShort(tomorrowKey)
         val tomIso = tomorrowKey
+        val tomParts = tomorrowKey.split("-")
+        val tomY = tomParts.getOrElse(0) { "2026" }
+        val tomM = tomParts.getOrElse(1) { "01" }.toIntOrNull() ?: 1
+        val tomD = tomParts.getOrElse(2) { "01" }.toIntOrNull() ?: 1
+
         var stage = 0
-        var extracted = false
+        var finished = false
 
         val jsSelectTomorrow = "(function(){" +
-            "function tryDoc(doc){" +
+            "function setAndSearch(doc, win){" +
             "if(!doc) return false;" +
             "var inps=doc.querySelectorAll('input[type=date],input[type=text],input:not([type])');" +
-            "var targetInp=null;" +
+            "var bestInp=null, bestScore=0;" +
             "for(var j=0;j<inps.length;j++){" +
             "var el=inps[j];" +
+            "if(el.type==='hidden'||el.type==='submit'||el.type==='button'||el.type==='image'||el.type==='checkbox'||el.type==='radio') continue;" +
             "var v=(el.value||'').trim();" +
             "var nm=((el.id||'')+' '+(el.name||'')+' '+(el.className||'')).toLowerCase();" +
-            "var ptxt=(el.parentElement?(el.parentElement.innerText||''):'').toLowerCase();" +
-            "if(el.type==='date' || /^\\d{1,2}[\\/\\-]\\d{1,2}[\\/\\-]\\d{4}$/.test(v) || nm.indexOf('ngay')>=0 || nm.indexOf('date')>=0 || (ptxt.length<120 && ptxt.indexOf('ngày')>=0)){" +
-            "targetInp=el;break;}}" +
-            "if(targetInp){" +
-            "targetInp.removeAttribute('readonly');" +
-            "targetInp.value=(targetInp.type==='date')?'$tomIso':'$tomFull';" +
-            "targetInp.dispatchEvent(new Event('input',{bubbles:true}));" +
-            "targetInp.dispatchEvent(new Event('change',{bubbles:true}));" +
-            "var scope=targetInp.parentElement;" +
-            "for(var up=0;up<3 && scope;up++){" +
-            "var btns=scope.querySelectorAll('input[type=submit],input[type=image],button,a');" +
+            "var sc=0;" +
+            "if(el.type==='date') sc+=12;" +
+            "if(v.indexOf('$todayFull')>=0||v.indexOf('$tomFull')>=0) sc+=20;" +
+            "else if(/^\\d{1,2}[\\/\\-]\\d{1,2}[\\/\\-]\\d{4}$/.test(v)) sc+=14;" +
+            "if(nm.indexOf('ngay')>=0||nm.indexOf('date')>=0||nm.indexOf('day')>=0) sc+=8;" +
+            "var par=el.parentElement;" +
+            "for(var p=0;p<2&&par;p++){var pt=(par.innerText||'').toLowerCase();if(pt.length<160&&pt.indexOf('ngày')>=0){sc+=6;break;}par=par.parentElement;}" +
+            "if(nm.indexOf('key')>=0||nm.indexOf('searchbox')>=0) sc-=12;" +
+            "if(sc>bestScore){bestScore=sc;bestInp=el;}}" +
+            "if(bestInp && bestScore>=6){" +
+            "bestInp.removeAttribute('readonly');" +
+            "var newVal=(bestInp.type==='date')?'$tomIso':((bestInp.value||'').indexOf('-')>=0?'$tomDash':'$tomFull');" +
+            "bestInp.value=newVal;" +
+            "try{if(win&&win.\$find&&bestInp.id){var ctrl=win.\$find(bestInp.id.replace(/_dateInput$/,''));if(ctrl&&ctrl.set_selectedDate)ctrl.set_selectedDate(new Date($tomY,${tomM - 1},$tomD));}}catch(e){}" +
+            "try{if(win&&win.jQuery){win.jQuery(bestInp).val(newVal).trigger('change');}}catch(e){}" +
+            "bestInp.dispatchEvent(new Event('input',{bubbles:true}));" +
+            "bestInp.dispatchEvent(new Event('change',{bubbles:true}));" +
+            "var form=bestInp.form||doc;" +
+            "var hids=form.querySelectorAll('input[type=hidden]');" +
+            "for(var h=0;h<hids.length;h++){var hv=hids[h].value||'';if(hv.indexOf('$todayFull')>=0)hids[h].value=hv.split('$todayFull').join('$tomFull');if(hv.indexOf('$currentTodayKey')>=0)hids[h].value=hv.split('$currentTodayKey').join('$tomIso');}" +
+            "var bestBtn=null, bestBScore=-99;" +
+            "var scope=bestInp.parentElement;" +
+            "for(var up=0;up<6&&scope;up++){" +
+            "var btns=scope.querySelectorAll('input[type=submit],input[type=button],button,a');" +
             "for(var k=0;k<btns.length;k++){" +
             "var b=btns[k];" +
-            "var bt=((b.value||'')+' '+(b.innerText||'')+' '+(b.id||'')+' '+(b.name||'')).toLowerCase();" +
-            "if(bt.indexOf('tìm')>=0||bt.indexOf('xem')>=0||bt.indexOf('lọc')>=0||bt.indexOf('search')>=0){b.click();return true;}}" +
-            "scope=scope.parentElement;}}" +
+            "var bt=((b.value||'')+' '+(b.innerText||'')+' '+(b.title||'')).trim().toLowerCase();" +
+            "var bsc=0;" +
+            "if(bt.indexOf('tìm kiếm')>=0||bt.indexOf('tim kiem')>=0) bsc=100-up*5;" +
+            "else if(bt==='tìm'||bt.indexOf('xem')>=0||bt.indexOf('lọc')>=0||bt.indexOf('search')>=0) bsc=70-up*5;" +
+            "if(bsc>bestBScore){bestBScore=bsc;bestBtn=b;}}" +
+            "if(bestBScore>=70) break;" +
+            "scope=scope.parentElement;}" +
+            "if(bestBtn){bestBtn.click();return 'btn:'+bestBScore;}" +
+            "if(bestInp.form){bestInp.form.submit();return 'form';}" +
+            "return 'set_only';}" +
             "var links=doc.querySelectorAll('a,button,li,[role=tab]');" +
             "for(var i=0;i<links.length;i++){" +
             "var t=(links[i].innerText||'').trim().toLowerCase();" +
-            "if(t.length>0 && t.length<40 && (t.indexOf('$tomShort')>=0||t.indexOf('$tomFull')>=0||t.indexOf('ngày mai')>=0)){links[i].click();return true;}}" +
+            "if(t.length>0&&t.length<40&&(t.indexOf('$tomShort')>=0||t.indexOf('$tomFull')>=0||t.indexOf('ngày mai')>=0)){links[i].click();return 'link';}}" +
             "return false;}" +
-            "if(tryDoc(document)) return 'main';" +
+            "var r=setAndSearch(document,window);" +
+            "if(r) return r;" +
             "var ifs=document.querySelectorAll('iframe');" +
-            "for(var f=0;f<ifs.length;f++){try{if(tryDoc(ifs[f].contentDocument)) return 'iframe';}catch(e){}}" +
+            "for(var f=0;f<ifs.length;f++){try{var ir=setAndSearch(ifs[f].contentDocument,ifs[f].contentWindow);if(ir) return 'if:'+ir;}catch(e){}}" +
             "return 'none';})()"
 
-        val jsReadHtml = "(function(){" +
-            "var out=document.documentElement?document.documentElement.outerHTML:'';" +
+        val jsReadState = "(function(){" +
+            "function readDoc(doc){" +
+            "if(!doc||!doc.documentElement) return {h:'',v:''};" +
+            "var vals=[];var inps=doc.querySelectorAll('input[type=text],input[type=date],input:not([type])');" +
+            "for(var i=0;i<inps.length;i++){var val=(inps[i].value||'').trim();if(val)vals.push(val);}" +
+            "return {h:doc.documentElement.outerHTML,v:vals.join('|')};}" +
+            "var main=readDoc(document);" +
+            "var allH=main.h; var allV=main.v;" +
             "var ifs=document.querySelectorAll('iframe');" +
-            "for(var f=0;f<ifs.length;f++){try{if(ifs[f].contentDocument&&ifs[f].contentDocument.documentElement){out+='\\n'+ifs[f].contentDocument.documentElement.outerHTML;}}catch(e){}}" +
-            "return out;})()"
+            "for(var f=0;f<ifs.length;f++){try{var ir=readDoc(ifs[f].contentDocument);allH+='\\n'+ir.h;allV+='|'+ir.v;}catch(e){}}" +
+            "return JSON.stringify({html:allH,vals:allV});})()"
 
-        fun extractResultFromWebView() {
-            if (extracted) return
+        fun inspectWebView(isFinalAttempt: Boolean) {
+            if (finished) return
             val curWv = hiddenScraper ?: return
-            extracted = true
-            curWv.evaluateJavascript(jsReadHtml) { raw ->
+            curWv.evaluateJavascript(jsReadState) { raw ->
+                if (finished) return@evaluateJavascript
                 scope.launch(Dispatchers.IO) {
-                    val html = runCatching { JSONArray("[$raw]").optString(0, "") }.getOrDefault("")
+                    val jsonStr = runCatching { JSONArray("[$raw]").optString(0, "") }.getOrDefault("")
+                    val payload = runCatching { JSONObject(jsonStr) }.getOrNull()
+                    val html = payload?.optString("html", "") ?: ""
+                    val liveVals = payload?.optString("vals", "") ?: ""
+
                     val tomParsed = if (html.isNotBlank()) {
                         ShipRepository.parseHtmlTables(
                             html,
@@ -974,24 +1041,31 @@ class MainActivity : AppCompatActivity() {
                     val overlap = tomParsed.count {
                         todaySigs.contains("${it.optString("canonKey")}|${it.optString("type")}|${it.optString("time")}")
                     }
-                    val htmlHasTomDate = html.contains(tomFull) || html.contains(tomIso)
-                    val isGenuine = tomParsed.isNotEmpty() &&
-                        (htmlHasTomDate || todaySigs.isEmpty() || overlap.toDouble() / tomParsed.size.toDouble() < 0.75)
+                    val overlapRatio = if (tomParsed.isEmpty()) 1.0 else overlap.toDouble() / tomParsed.size.toDouble()
+                    val liveConfirmed = liveVals.contains(tomFull) || liveVals.contains(tomDash) || liveVals.contains(tomIso)
+                    val htmlConfirmed = html.contains(tomFull) || html.contains(tomIso)
+                    val listChanged = todaySigs.isEmpty() || overlapRatio < 0.70
+
+                    // Genuine if list changed from today OR (page postback completed & date confirmed)
+                    val isGenuine = tomParsed.isNotEmpty() && (listChanged || (stage >= 2 && (liveConfirmed || htmlConfirmed)))
 
                     if (isGenuine) {
+                        finished = true
                         val existingCv = cachedShips.filter { it.optBoolean("fromCangVu", false) } + tomParsed
                         val existingHt = cachedShips.filter { it.optBoolean("fromPilotco", false) }
                         val merged = ShipRepository.mergeAndDeduplicate(existingCv, existingHt)
                         val arr = JSONArray()
                         for (s in merged) arr.put(s)
                         stateJson.put("ships", arr)
+                        stateJson.put("rawCangVuTomorrowCount", tomParsed.size)
                         stateJson.put("updatedAt", ShipRepository.nowVnTime())
                         applyTimeChangeTracking(stateJson)
                         runOnUiThread {
                             destroyHiddenScraper()
                             applySyncResult(stateJson)
                         }
-                    } else {
+                    } else if (isFinalAttempt) {
+                        finished = true
                         runOnUiThread {
                             destroyHiddenScraper()
                             renderShips()
@@ -1008,15 +1082,24 @@ class MainActivity : AppCompatActivity() {
                 if (host.endsWith("cangvuhanghaitphcm.gov.vn") || host.endsWith("pilotcosouth.vn")) h?.proceed() else h?.cancel()
             }
             override fun onPageFinished(v: WebView?, url: String?) {
+                if (finished) return
                 if (stage == 0) {
                     stage = 1
-                    wv.evaluateJavascript(jsSelectTomorrow, null)
-                    // Fallback timeout in case the page updates via AJAX without a full postback
-                    mainHandler.postDelayed({ extractResultFromWebView() }, 3200)
+                    // Wait 450ms for page scripts/datepickers to initialize, then fill Tomorrow & click Tìm kiếm
+                    mainHandler.postDelayed({
+                        val curWv = hiddenScraper ?: return@postDelayed
+                        if (!finished) {
+                            curWv.evaluateJavascript(jsSelectTomorrow, null)
+                        }
+                    }, 450)
+                    // Progressive polls (handles AJAX/UpdatePanel without cutting off slow gov.vn PostBack)
+                    mainHandler.postDelayed({ inspectWebView(isFinalAttempt = false) }, 3000)
+                    mainHandler.postDelayed({ inspectWebView(isFinalAttempt = false) }, 5000)
+                    mainHandler.postDelayed({ inspectWebView(isFinalAttempt = true) }, 7500)
                 } else if (stage == 1) {
                     stage = 2
-                    // Full ASP.NET PostBack finished! Extract shortly after DOM settles
-                    mainHandler.postDelayed({ extractResultFromWebView() }, 600)
+                    // Full ASP.NET PostBack completed!
+                    mainHandler.postDelayed({ inspectWebView(isFinalAttempt = true) }, 500)
                 }
             }
         }
@@ -1061,13 +1144,36 @@ class MainActivity : AppCompatActivity() {
             "CV: $dayCv • HT: $dayHt"
         }
 
+        val qClean = searchQueryNorm.trim()
+        val qCompact = qClean.replace(" ", "").replace("-", "")
         val matched = byDate.filter { s ->
             if (s.optString("type") != activeType) return@filter false
-            if (searchQueryNorm.isBlank()) return@filter true
-            val hay = searchIndexMap[s] ?: ShipRepository.stripVietnameseDiacritics(s.optString("name"))
-            hay.contains(searchQueryNorm)
+            if (qClean.isEmpty()) return@filter true
+            val nameNorm = nameIndexMap[s] ?: ShipRepository.stripVietnameseDiacritics(s.optString("name")).trim()
+            val nameCompact = nameCompactMap[s] ?: nameNorm.replace(" ", "").replace("-", "")
+            if (qClean.length == 1) {
+                nameNorm.startsWith(qClean)
+            } else {
+                nameNorm.contains(qClean) || (qCompact.length >= 2 && nameCompact.contains(qCompact))
+            }
         }
-        val filtered = ShipRepository.sortShipsAZ(matched)
+        val filtered = if (qClean.length >= 2) {
+            val baseSorted = ShipRepository.sortShipsAZ(matched)
+            val prefixList = mutableListOf<JSONObject>()
+            val wordPrefixList = mutableListOf<JSONObject>()
+            val otherList = mutableListOf<JSONObject>()
+            for (s in baseSorted) {
+                val n = nameIndexMap[s] ?: ShipRepository.stripVietnameseDiacritics(s.optString("name")).trim()
+                when {
+                    n.startsWith(qClean) -> prefixList.add(s)
+                    n.split(" ").any { it.startsWith(qClean) } -> wordPrefixList.add(s)
+                    else -> otherList.add(s)
+                }
+            }
+            prefixList + wordPrefixList + otherList
+        } else {
+            ShipRepository.sortShipsAZ(matched)
+        }
 
         shipAdapter.updateItems(filtered)
         if (filtered.isEmpty()) {
@@ -1078,7 +1184,7 @@ class MainActivity : AppCompatActivity() {
             }
             emptyTv.text = when {
                 isSyncing || isProbingTomorrow -> "Đang kiểm tra lịch tàu $dayName..."
-                searchQueryNorm.isNotBlank() -> "Không tìm thấy tàu phù hợp với từ khóa."
+                searchQueryNorm.isNotBlank() -> "Không tìm thấy tên tàu phù hợp."
                 selectedDateKey != currentTodayKey ->
                     if (ShipRepository.getVnHour() < ParserConfig.current.dualSourceTomorrowHour) {
                         "Chưa có dữ liệu từ Cảng vụ cho $dayName.\n(Trước ${ParserConfig.current.dualSourceTomorrowHour}h ưu tiên Cảng vụ; từ ${ParserConfig.current.dualSourceTomorrowHour}h trở đi đồng bộ cả 2 nguồn.)"
@@ -1694,7 +1800,8 @@ class MainActivity : AppCompatActivity() {
             prefs.edit().remove(K_CACHE).remove(K_TIME_HIST).apply()
             stateJson = JSONObject()
             cachedShips = emptyList()
-            searchIndexMap.clear()
+            nameIndexMap.clear()
+            nameCompactMap.clear()
             tomorrowWebProbedDate = ""
             renderShips()
             dialog.dismiss()
