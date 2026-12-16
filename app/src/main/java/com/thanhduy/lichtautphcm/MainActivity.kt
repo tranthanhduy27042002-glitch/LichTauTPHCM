@@ -50,10 +50,12 @@ class MainActivity : AppCompatActivity() {
 
     private companion object {
         const val PREFS = "lich_tau_prefs"
-        const val K_CACHE = "ship_cache_v1"
+        const val K_CACHE = "ship_cache_v2"
         const val K_REPO = "ota_repo_v1"
         const val K_LIGHT = "light_theme_v1"
         const val DEFAULT_REPO = "tranthanhduy27042002-glitch/LichTauTPHCM"
+        const val AUTO_SYNC_INTERVAL_MS = 15L * 60L * 1000L
+        const val DAY_CHECK_INTERVAL_MS = 60L * 1000L
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -62,11 +64,14 @@ class MainActivity : AppCompatActivity() {
     private var pendingApk: File? = null
 
     private var stateJson = JSONObject()
+    private var currentTodayKey = ShipRepository.getVnDateKey(0)
+    private var selectedDateKey = currentTodayKey
     private var activeType = "all"
     private var selectedSource = "all"
     private var searchQuery = ""
     private var isLight = false
     private var isSyncing = false
+    private var lastSyncMillis = 0L
 
     private var otaUrl = ""
     private var otaLabel = ""
@@ -85,6 +90,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var dividerView: View
     private lateinit var updatedTv: TextView
     private lateinit var sourceStatsTv: TextView
+    private lateinit var dateTabRow: LinearLayout
+    private lateinit var btnToday: Button
+    private lateinit var btnTomorrow: Button
+    private lateinit var btnOtherDate: Button
     private lateinit var errorCard: LinearLayout
     private lateinit var errorTv: TextView
     private lateinit var searchInput: EditText
@@ -103,13 +112,24 @@ class MainActivity : AppCompatActivity() {
     private val colText get() = Color.parseColor(if (isLight) "#0F172A" else "#F1F5F9")
     private val colMuted get() = Color.parseColor(if (isLight) "#64748B" else "#94A3B8")
     private val colAccent = Color.parseColor("#38BDF8")
+    private val colBlueBtn = Color.parseColor("#0284C7")
     private val colIn = Color.parseColor("#22C55E")
     private val colOut = Color.parseColor("#F59E0B")
     private val colMove = Color.parseColor("#A855F7")
 
+    private val dayAndAutoSyncRunnable = object : Runnable {
+        override fun run() {
+            checkNewDayOrAutoSync()
+            mainHandler.postDelayed(this, DAY_CHECK_INTERVAL_MS)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         isLight = getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(K_LIGHT, false)
+        currentTodayKey = ShipRepository.getVnDateKey(0)
+        selectedDateKey = currentTodayKey
+
         buildUi()
         setContentView(rootFrame)
         ViewCompat.setOnApplyWindowInsetsListener(rootFrame) { v, insets ->
@@ -122,6 +142,7 @@ class MainActivity : AppCompatActivity() {
         renderShips()
         triggerSync()
         mainHandler.postDelayed({ checkOtaSilently() }, 2500)
+        mainHandler.postDelayed(dayAndAutoSyncRunnable, DAY_CHECK_INTERVAL_MS)
     }
 
     override fun onResume() {
@@ -131,6 +152,7 @@ class MainActivity : AppCompatActivity() {
             pendingApk = null
             OtaUpdater.installApk(this, f)
         }
+        checkNewDayOrAutoSync()
     }
 
     override fun onDestroy() {
@@ -139,6 +161,26 @@ class MainActivity : AppCompatActivity() {
         hiddenScraper?.destroy()
         hiddenScraper = null
         scope.cancel()
+    }
+
+    private fun checkNewDayOrAutoSync() {
+        val realToday = ShipRepository.getVnDateKey(0)
+        val nowMs = System.currentTimeMillis()
+        if (realToday != currentTodayKey) {
+            currentTodayKey = realToday
+            selectedDateKey = realToday
+            Toast.makeText(
+                this,
+                "Đã sang ngày mới ${ShipRepository.formatDateShort(realToday)}, đang tự động đồng bộ...",
+                Toast.LENGTH_SHORT
+            ).show()
+            renderShips()
+            triggerSync()
+            return
+        }
+        if (lastSyncMillis > 0L && (nowMs - lastSyncMillis) >= AUTO_SYNC_INTERVAL_MS && !isSyncing) {
+            triggerSync()
+        }
     }
 
     private fun dp(v: Int): Int =
@@ -167,11 +209,12 @@ class MainActivity : AppCompatActivity() {
         scrollView.addView(body, FrameLayout.LayoutParams(-1, -1))
         rootFrame.addView(scrollView, FrameLayout.LayoutParams(-1, -1))
 
+        // OTA Banner
         otaBanner = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = bgBox(Color.parseColor("#0284C7"), radiusDp = 14)
+            background = bgBox(colBlueBtn, radiusDp = 14)
             visibility = View.GONE
         }
         otaBannerTv = TextView(this).apply {
@@ -194,6 +237,7 @@ class MainActivity : AppCompatActivity() {
         otaBanner.addView(otaBtn)
         body.addView(otaBanner, mlp(10))
 
+        // Header
         headerCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(12), dp(12), dp(12))
@@ -217,7 +261,7 @@ class MainActivity : AppCompatActivity() {
             isAllCaps = false
             textSize = 13f
             setTextColor(Color.WHITE)
-            background = bgBox(Color.parseColor("#0284C7"), radiusDp = 12)
+            background = bgBox(colBlueBtn, radiusDp = 12)
             setPadding(dp(12), 0, dp(12), 0)
             minWidth = 0; minimumWidth = 0
             layoutParams = LinearLayout.LayoutParams(-2, dp(38)).apply { leftMargin = dp(6) }
@@ -236,8 +280,30 @@ class MainActivity : AppCompatActivity() {
         sourceStatsTv = TextView(this).apply { text = "Cảng vụ: 0 • Hoa tiêu: 0"; textSize = 12f; gravity = Gravity.END }
         metaRow.addView(updatedTv); metaRow.addView(sourceStatsTv)
         headerCard.addView(metaRow)
-        body.addView(headerCard, mlp(12))
+        body.addView(headerCard, mlp(10))
 
+        // Date Tabs (Separate by day — NEVER merged)
+        dateTabRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        btnToday = makeDateTabBtn {
+            selectedDateKey = currentTodayKey
+            renderShips()
+        }
+        btnTomorrow = makeDateTabBtn {
+            selectedDateKey = ShipRepository.getVnDateKey(1)
+            renderShips()
+        }
+        btnOtherDate = makeDateTabBtn { showOtherDatesDialog() }.apply {
+            visibility = View.GONE
+        }
+        dateTabRow.addView(btnToday, LinearLayout.LayoutParams(0, dp(42), 1f).apply { rightMargin = dp(6) })
+        dateTabRow.addView(btnTomorrow, LinearLayout.LayoutParams(0, dp(42), 1f))
+        dateTabRow.addView(btnOtherDate, LinearLayout.LayoutParams(-2, dp(42)).apply { leftMargin = dp(6) })
+        body.addView(dateTabRow, mlp(10))
+
+        // Error Card
         errorCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(10), dp(12), dp(10))
@@ -251,10 +317,11 @@ class MainActivity : AppCompatActivity() {
             (layoutParams as LinearLayout.LayoutParams).leftMargin = dp(8)
         })
         errorCard.addView(errorTv); errorCard.addView(linkRow)
-        body.addView(errorCard, mlp(12))
+        body.addView(errorCard, mlp(10))
 
+        // 2x2 Stats
         val r1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        r1.addView(buildStatCard("all", "Tất cả", "Tổng lượt tàu", Color.parseColor("#94A3B8")), gridLp(0, 5))
+        r1.addView(buildStatCard("all", "Tất cả", "Tổng lượt trong ngày", Color.parseColor("#94A3B8")), gridLp(0, 5))
         r1.addView(buildStatCard("in", "Tàu Vào", "Đến cảng / Vào cầu", colIn), gridLp(5, 0))
         body.addView(r1, mlp(10))
 
@@ -263,6 +330,7 @@ class MainActivity : AppCompatActivity() {
         r2.addView(buildStatCard("move", "Di Chuyển", "Dời cầu / Chuyển vị trí", colMove), gridLp(5, 0))
         body.addView(r2, mlp(12))
 
+        // Search & Source
         val fRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         searchInput = EditText(this).apply {
             hint = "Tìm tên tàu, bến, đại lý..."
@@ -299,11 +367,20 @@ class MainActivity : AppCompatActivity() {
         body.addView(shipListBox, mlp(16))
 
         footerTv = TextView(this).apply {
-            text = "Lịch Tàu TP.HCM v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) • Người phát triển: by ThanhDuy2k2"
+            text = "Lịch Tàu TP.HCM v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) • Tự động cập nhật ngày mới • by ThanhDuy2k2"
             textSize = 11f
             gravity = Gravity.CENTER
         }
         body.addView(footerTv)
+    }
+
+    private fun makeDateTabBtn(onClick: () -> Unit) = Button(this).apply {
+        isAllCaps = false
+        textSize = 12f
+        setTypeface(null, Typeface.BOLD)
+        setPadding(dp(8), 0, dp(8), 0)
+        minWidth = 0; minimumWidth = 0
+        setOnClickListener { onClick() }
     }
 
     private fun iconBtn(txt: String, onClick: () -> Unit) = Button(this).apply {
@@ -400,22 +477,25 @@ class MainActivity : AppCompatActivity() {
 
     private fun triggerSync() {
         if (isSyncing) return
+        currentTodayKey = ShipRepository.getVnDateKey(0)
         isSyncing = true
         syncBtn.isEnabled = false
         syncBtn.text = "Đang tải..."
-        statusTv.text = "Đang kết nối trực tiếp máy chủ..."
+        statusTv.text = "Đang đồng bộ hôm nay & ngày mai..."
         scope.launch(Dispatchers.IO) {
             val res = try {
                 ShipRepository.fetchAll()
             } catch (e: Exception) {
                 JSONObject().apply {
                     put("updatedAt", ShipRepository.nowVnTime())
+                    put("syncedDateKey", currentTodayKey)
                     put("cangvuCount", 0); put("pilotcoCount", 0)
                     put("ships", JSONArray())
                     put("errors", JSONArray().put(e.message ?: "Lỗi kết nối mạng"))
                 }
             }
             runOnUiThread {
+                lastSyncMillis = System.currentTimeMillis()
                 applySyncResult(res)
                 isSyncing = false
                 syncBtn.isEnabled = true
@@ -470,7 +550,9 @@ class MainActivity : AppCompatActivity() {
                     wv.evaluateJavascript("(function(){return document.documentElement?document.documentElement.outerHTML:'';})()") { raw ->
                         scope.launch(Dispatchers.IO) {
                             val html = runCatching { JSONArray("[$raw]").optString(0, "") }.getOrDefault("")
-                            val extra = if (html.isNotBlank()) ShipRepository.parseHtmlTables(html, "Cảng vụ TP.HCM") else emptyList()
+                            val extra = if (html.isNotBlank()) {
+                                ShipRepository.parseHtmlTables(html, "Cảng vụ TP.HCM", defaultDateKey = currentTodayKey)
+                            } else emptyList()
                             if (extra.isNotEmpty()) {
                                 val arr = base.optJSONArray("ships") ?: JSONArray()
                                 extra.forEach { arr.put(it) }
@@ -488,31 +570,121 @@ class MainActivity : AppCompatActivity() {
         wv.loadUrl(ShipRepository.URL_CANGVU_PLAN)
     }
 
+    private fun getAllShipsList(): List<JSONObject> {
+        val list = mutableListOf<JSONObject>()
+        val arr = stateJson.optJSONArray("ships") ?: return list
+        for (i in 0 until arr.length()) {
+            arr.optJSONObject(i)?.let { list.add(it) }
+        }
+        return list
+    }
+
+    private fun showOtherDatesDialog() {
+        val todayKey = currentTodayKey
+        val tomorrowKey = ShipRepository.getVnDateKey(1)
+        val bySrc = getAllShipsList().filter { selectedSource == "all" || it.optString("source") == selectedSource }
+        val otherDates = bySrc.map { it.optString("dateKey", todayKey) }
+            .filter { it.isNotBlank() && it != todayKey && it != tomorrowKey }
+            .groupingBy { it }
+            .eachCount()
+            .toSortedMap(compareByDescending { it })
+
+        if (otherDates.isEmpty()) {
+            Toast.makeText(this, "Không có dữ liệu ngày khác", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val keys = otherDates.keys.toList()
+        val labels = keys.map { k ->
+            val tag = if (k == ShipRepository.getVnDateKey(-1)) "Hôm qua • " else ""
+            "$tag${ShipRepository.formatDateFull(k)} (${otherDates[k]} lượt)"
+        }.toTypedArray()
+
+        AlertDialog.Builder(this)
+            .setTitle("Chọn ngày riêng biệt")
+            .setItems(labels) { _, which ->
+                selectedDateKey = keys[which]
+                renderShips()
+            }
+            .setNegativeButton("Đóng", null)
+            .show()
+    }
+
+    private fun updateDateTabs(bySrc: List<JSONObject>) {
+        val todayKey = currentTodayKey
+        val tomorrowKey = ShipRepository.getVnDateKey(1)
+
+        val todayCount = bySrc.count { it.optString("dateKey", todayKey) == todayKey }
+        val tomorrowCount = bySrc.count { it.optString("dateKey") == tomorrowKey }
+        val otherCount = bySrc.count {
+            val d = it.optString("dateKey", todayKey)
+            d != todayKey && d != tomorrowKey
+        }
+
+        btnToday.text = "Hôm nay ${ShipRepository.formatDateShort(todayKey)} ($todayCount)"
+        btnTomorrow.text = "Ngày mai ${ShipRepository.formatDateShort(tomorrowKey)} ($tomorrowCount)"
+
+        val isTodaySelected = selectedDateKey == todayKey
+        val isTomorrowSelected = selectedDateKey == tomorrowKey
+        val isOtherSelected = !isTodaySelected && !isTomorrowSelected
+
+        btnToday.background = bgBox(if (isTodaySelected) colBlueBtn else colCard, if (isTodaySelected) colAccent else colBorder, if (isTodaySelected) 2 else 1, 12)
+        btnToday.setTextColor(if (isTodaySelected) Color.WHITE else colText)
+
+        btnTomorrow.background = bgBox(if (isTomorrowSelected) colBlueBtn else colCard, if (isTomorrowSelected) colAccent else colBorder, if (isTomorrowSelected) 2 else 1, 12)
+        btnTomorrow.setTextColor(if (isTomorrowSelected) Color.WHITE else colText)
+
+        if (otherCount > 0 || isOtherSelected) {
+            btnOtherDate.visibility = View.VISIBLE
+            btnOtherDate.text = if (isOtherSelected) {
+                "${ShipRepository.formatDateShort(selectedDateKey)} ▾"
+            } else {
+                "Khác ($otherCount) ▾"
+            }
+            btnOtherDate.background = bgBox(if (isOtherSelected) colBlueBtn else colCard, if (isOtherSelected) colAccent else colBorder, if (isOtherSelected) 2 else 1, 12)
+            btnOtherDate.setTextColor(if (isOtherSelected) Color.WHITE else colText)
+        } else {
+            btnOtherDate.visibility = View.GONE
+        }
+    }
+
     private fun renderShips() {
-        val all = mutableListOf<JSONObject>()
-        val arr = stateJson.optJSONArray("ships")
-        if (arr != null) for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { all.add(it) }
+        val all = getAllShipsList()
+        val bySrcAllDates = if (selectedSource == "all") all else all.filter { it.optString("source") == selectedSource }
+        updateDateTabs(bySrcAllDates)
 
-        val bySrc = if (selectedSource == "all") all else all.filter { it.optString("source") == selectedSource }
-        statNums["all"]?.text = bySrc.size.toString()
-        statNums["in"]?.text = bySrc.count { it.optString("type") == "in" }.toString()
-        statNums["out"]?.text = bySrc.count { it.optString("type") == "out" }.toString()
-        statNums["move"]?.text = bySrc.count { it.optString("type") == "move" }.toString()
+        // Filter strictly by the selected date (NO merging across days)
+        val byDateAllSources = all.filter { it.optString("dateKey", currentTodayKey) == selectedDateKey }
+        val dayCangVu = byDateAllSources.count { it.optString("source") == "Cảng vụ TP.HCM" }
+        val dayPilotco = byDateAllSources.count { it.optString("source") == "Hoa tiêu Miền Nam" }
+
+        val byDateAndSrc = if (selectedSource == "all") byDateAllSources else byDateAllSources.filter { it.optString("source") == selectedSource }
+
+        statNums["all"]?.text = byDateAndSrc.size.toString()
+        statNums["in"]?.text = byDateAndSrc.count { it.optString("type") == "in" }.toString()
+        statNums["out"]?.text = byDateAndSrc.count { it.optString("type") == "out" }.toString()
+        statNums["move"]?.text = byDateAndSrc.count { it.optString("type") == "move" }.toString()
+
         updatedTv.text = "Cập nhật: " + stateJson.optString("updatedAt", "--").ifBlank { "--" }
-        sourceStatsTv.text = "Cảng vụ: ${stateJson.optInt("cangvuCount", 0)} • Hoa tiêu: ${stateJson.optInt("pilotcoCount", 0)}"
+        sourceStatsTv.text = "Ngày ${ShipRepository.formatDateShort(selectedDateKey)} • CV: $dayCangVu • HT: $dayPilotco"
 
-        val filtered = bySrc.filter { s ->
+        val filtered = byDateAndSrc.filter { s ->
             if (activeType != "all" && s.optString("type") != activeType) return@filter false
             if (searchQuery.isBlank()) return@filter true
             (s.optString("name") + " " + s.optString("route") + " " + s.optString("spec") + " " +
                 (s.optJSONObject("details")?.toString() ?: "")).lowercase(Locale("vi", "VN")).contains(searchQuery)
-        }
+        }.sortedWith(compareBy<JSONObject> { it.optInt("sortMinutes", 9999) }.thenBy { it.optString("name") })
 
         shipListBox.removeAllViews()
         if (filtered.isEmpty()) {
+            val dayName = when (selectedDateKey) {
+                currentTodayKey -> "Hôm nay (${ShipRepository.formatDateShort(selectedDateKey)})"
+                ShipRepository.getVnDateKey(1) -> "Ngày mai (${ShipRepository.formatDateShort(selectedDateKey)})"
+                else -> "Ngày ${ShipRepository.formatDateFull(selectedDateKey)}"
+            }
             shipListBox.addView(TextView(this).apply {
-                text = if (isSyncing) "Đang tải dữ liệu trực tiếp từ Hoa tiêu & Cảng vụ..."
-                else "Không có lượt tàu phù hợp.\nNhấn ↻ Đồng bộ để tải lại dữ liệu mới nhất."
+                text = if (isSyncing) "Đang đồng bộ lịch tàu $dayName..."
+                else "Chưa có lượt tàu nào cho $dayName.\n(Cảng vụ & Hoa tiêu có thể chưa đăng lịch ngày này, nhấn ↻ Đồng bộ để kiểm tra lại.)"
                 textSize = 13f; setTextColor(colMuted); gravity = Gravity.CENTER
                 setPadding(dp(16), dp(28), dp(16), dp(28))
             })
@@ -552,8 +724,12 @@ class MainActivity : AppCompatActivity() {
         }
         top.addView(nameTv); top.addView(badge); inner.addView(top)
 
+        val dateStr = ship.optString("dateDisplay", ShipRepository.formatDateFull(selectedDateKey))
+        val timeStr = ship.optString("time").trim()
+        val timeLine = if (timeStr.isNotBlank()) "🕒 $timeStr • 📅 $dateStr" else "📅 $dateStr"
+
         val meta = listOfNotNull(
-            ship.optString("time").takeIf { it.isNotBlank() }?.let { "🕒 $it" },
+            timeLine,
             ship.optString("route").takeIf { it.isNotBlank() }?.let { "⚓ $it" },
             ship.optString("spec").takeIf { it.isNotBlank() }?.let { "📏 $it" },
             ship.optString("source").takeIf { it.isNotBlank() }?.let { "📡 $it" }
@@ -569,9 +745,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun showDetailDialog(ship: JSONObject) {
         val name = ship.optString("name", "Chi tiết tàu")
+        val dateStr = ship.optString("dateDisplay", ShipRepository.formatDateFull(selectedDateKey))
         val details = ship.optJSONObject("details") ?: JSONObject()
-        val lines = mutableListOf<String>()
-        val copy = mutableListOf("🚢 $name (${ship.optString("source")})")
+        val lines = mutableListOf("• Ngày lịch: $dateStr")
+        val copy = mutableListOf("🚢 $name (${ship.optString("source")} - $dateStr)")
         val keys = details.keys()
         while (keys.hasNext()) {
             val k = keys.next(); val v = details.optString(k)
@@ -579,7 +756,7 @@ class MainActivity : AppCompatActivity() {
         }
         AlertDialog.Builder(this)
             .setTitle(name)
-            .setMessage(if (lines.isEmpty()) "Không có thêm chi tiết." else lines.joinToString("\n"))
+            .setMessage(lines.joinToString("\n"))
             .setPositiveButton("📋 Sao chép gửi Zalo") { _, _ ->
                 (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
                     .setPrimaryClip(ClipData.newPlainText("LichTau", copy.joinToString("\n")))
@@ -608,7 +785,7 @@ class MainActivity : AppCompatActivity() {
         val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(12), dp(18), dp(8)) }
         box.addView(TextView(this).apply {
-            text = "Phiên bản: v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\nNgười phát triển: by ThanhDuy2k2"
+            text = "Phiên bản: v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\nTự động đồng bộ mỗi 15 phút & tự chuyển ngày mới sau 00:00.\nNgười phát triển: by ThanhDuy2k2"
             textSize = 13f; setPadding(0, 0, 0, dp(10))
         })
         box.addView(TextView(this).apply { text = "Kho GitHub OTA (owner/repo):"; textSize = 12f })
