@@ -72,7 +72,9 @@ object PilotcoRepository {
     private data class TimeInfo(
         val time: String,
         val oldTime: String,
-        val rescheduled: Boolean
+        val rescheduled: Boolean,
+        val oldDateKey: String = "",
+        val newDateKey: String = ""
     )
 
     private data class VesselDims(
@@ -742,6 +744,8 @@ object PilotcoRepository {
                 put("name", cleanName)
                 put("time", timeInfo.time)
                 put("oldTime", timeInfo.oldTime)
+                put("oldDateKey", timeInfo.oldDateKey)
+                put("newDateKey", timeInfo.newDateKey)
                 put("isRescheduled", isRescheduled)
                 put("isCancelled", isCancelled)
                 put("sortMinutes", sortMin)
@@ -1462,8 +1466,11 @@ object PilotcoRepository {
     private fun parseTimeCell(raw: String, struck: Boolean): TimeInfo? {
         val ms = timeRegex.findAll(raw).map { "${it.groupValues[1].padStart(2, '0')}:${it.groupValues[2]}" }.toList()
         if (ms.size >= 2) {
-            val changed = ms.first() != ms.last()
-            return TimeInfo(ms.last(), if (changed) ms.first() else "", changed || struck)
+            val cellDates = extractDistinctDates(raw, buildContextDateWindow(), allowShortSlash = true).toList()
+            val expOldD = if (cellDates.size >= 2) cellDates.first() else ""
+            val expNewD = if (cellDates.size >= 2) cellDates.last() else ""
+            val changed = (ms.first() != ms.last()) || (expOldD.isNotEmpty() && expOldD != expNewD)
+            return TimeInfo(ms.last(), if (changed) ms.first() else "", changed || struck, expOldD, expNewD)
         }
         if (ms.size == 1) return TimeInfo(ms[0], "", struck)
         val m4 = fourDigitTimeRegex.find(raw)

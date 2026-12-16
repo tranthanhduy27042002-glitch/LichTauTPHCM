@@ -62,8 +62,8 @@ class MainActivity : AppCompatActivity() {
 
     private companion object {
         const val PREFS = "lich_tau_prefs"
-        const val K_CACHE = "ship_cache_v18"
-        const val K_TIME_HIST = "ship_time_hist_v2"
+        const val K_CACHE = "ship_cache_v19"
+        const val K_TIME_HIST = "ship_time_hist_v3"
         const val K_LAST_OTA_CHECK = "last_ota_check_ms"
         const val K_REPO = "ota_repo_v1"
         const val K_LIGHT = "light_theme_v1"
@@ -776,8 +776,9 @@ class MainActivity : AppCompatActivity() {
         val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         // Clean up any legacy cache keys so old yesterday Hoa tiêu data is completely wiped
         val ed = prefs.edit()
-        for (v in 1..17) ed.remove("ship_cache_v$v")
+        for (v in 1..18) ed.remove("ship_cache_v$v")
         ed.remove("ship_time_hist_v1")
+        ed.remove("ship_time_hist_v2")
         ed.apply()
 
         val raw = prefs.getString(K_CACHE, null)
@@ -822,12 +823,19 @@ class MainActivity : AppCompatActivity() {
             if (!histRaw.isNullOrBlank()) {
                 runCatching {
                     val oldH = JSONObject(histRaw)
+                    val allowedDates = setOf(todayKey, tomorrowKey)
                     val allowedPrefixes = listOf("$todayKey|", "$tomorrowKey|")
                     val ks = oldH.keys()
                     while (ks.hasNext()) {
                         val k = ks.next()
-                        if (allowedPrefixes.any { k.startsWith(it) }) {
-                            cleanedHist.put(k, oldH.optJSONObject(k))
+                        val rec = oldH.optJSONObject(k) ?: continue
+                        val keepByPrefix = allowedPrefixes.any { k.startsWith(it) }
+                        val keepByXday = k.startsWith("xday|") && (
+                            allowedDates.contains(rec.optString("lastDateKey")) ||
+                                allowedDates.contains(rec.optString("newDateKey"))
+                            )
+                        if (keepByPrefix || keepByXday) {
+                            cleanedHist.put(k, rec)
                         }
                     }
                 }
@@ -879,17 +887,37 @@ class MainActivity : AppCompatActivity() {
         val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val todayKey = currentTodayKey
         val tomorrowKey = ShipRepository.getVnDateKey(1)
+        val allowedDates = setOf(todayKey, tomorrowKey)
         val allowedPrefixes = listOf("$todayKey|", "$tomorrowKey|")
 
         val histRaw = prefs.getString(K_TIME_HIST, null)
         val oldHist = runCatching { if (!histRaw.isNullOrBlank()) JSONObject(histRaw) else JSONObject() }.getOrDefault(JSONObject())
         val newHist = JSONObject()
 
+        // Keep only active Today/Tomorrow records (plus cross-day index records touching Today/Tomorrow)
         val oldKeys = oldHist.keys()
         while (oldKeys.hasNext()) {
             val k = oldKeys.next()
-            if (allowedPrefixes.any { k.startsWith(it) }) {
-                newHist.put(k, oldHist.optJSONObject(k))
+            val rec = oldHist.optJSONObject(k) ?: continue
+            val keepByPrefix = allowedPrefixes.any { k.startsWith(it) }
+            val keepByXday = k.startsWith("xday|") && (
+                allowedDates.contains(rec.optString("lastDateKey")) ||
+                    allowedDates.contains(rec.optString("newDateKey"))
+                )
+            if (keepByPrefix || keepByXday) {
+                newHist.put(k, rec)
+            }
+        }
+
+        // Collect all (dateKey|type|canon) keys present in THIS sync so we can detect true cross-day moves!
+        val presentDayKeys = HashSet<String>()
+        for (i in 0 until arr.length()) {
+            val s = arr.optJSONObject(i) ?: continue
+            val dk = s.optString("dateKey")
+            val tp = s.optString("type", "in")
+            val cn = s.optString("canonKey").ifBlank { ShipRepository.canonicalShipKey(s.optString("name")) }
+            if (dk.isNotBlank() && cn.isNotBlank()) {
+                presentDayKeys.add("$dk|$tp|$cn")
             }
         }
 
@@ -898,39 +926,89 @@ class MainActivity : AppCompatActivity() {
             if (ship.optBoolean("isCancelled", false)) continue
 
             val dateKey = ship.optString("dateKey")
+            val type = ship.optString("type", "in")
             val canon = ship.optString("canonKey").ifBlank { ShipRepository.canonicalShipKey(ship.optString("name")) }
             val curTime = ship.optString("time").trim()
             if (dateKey.isBlank() || canon.isBlank() || curTime.isBlank() || curTime == "00:00") continue
 
-            val key = "$dateKey|$canon"
-            val prevRec = newHist.optJSONObject(key)
+            val dayKey = "$dateKey|$type|$canon"
+            val xdayKey = "xday|$type|$canon"
+            val prevRec = newHist.optJSONObject(dayKey)
+            val prevXRec = newHist.optJSONObject(xdayKey)
 
-            if (prevRec == null) {
-                val rec = JSONObject().apply {
-                    put("lastTime", curTime)
-                    put("oldTime", ship.optString("oldTime"))
-                    put("changed", ship.optBoolean("isRescheduled", false))
-                }
-                newHist.put(key, rec)
-            } else {
-                val prevTime = prevRec.optString("lastTime", "")
+            var oldTimeVal = ship.optString("oldTime").trim()
+            var oldDateVal = ship.optString("oldDateKey").trim()
+            var newDateVal = ship.optString("newDateKey").trim()
+            var changed = ship.optBoolean("isRescheduled", false)
+
+            if (prevRec != null) {
+                val prevTime = prevRec.optString("lastTime", "").trim()
                 val wasChanged = prevRec.optBoolean("changed", false)
-                val storedOld = prevRec.optString("oldTime", "")
+                val storedOldTime = prevRec.optString("oldTime", "").trim()
+                val storedOldDate = prevRec.optString("oldDateKey", "").trim()
+                val storedNewDate = prevRec.optString("newDateKey", "").trim()
 
                 if (prevTime.isNotBlank() && prevTime != curTime) {
-                    ship.put("isRescheduled", true)
-                    ship.put("oldTime", prevTime)
-                    prevRec.put("oldTime", prevTime)
-                    prevRec.put("lastTime", curTime)
-                    prevRec.put("changed", true)
-                } else if (wasChanged || ship.optBoolean("isRescheduled", false)) {
-                    ship.put("isRescheduled", true)
-                    if (ship.optString("oldTime").isBlank() && storedOld.isNotBlank()) {
-                        ship.put("oldTime", storedOld)
-                    }
-                    prevRec.put("changed", true)
+                    changed = true
+                    oldTimeVal = storedOldTime.ifBlank { prevTime }
+                    if (oldDateVal.isBlank()) oldDateVal = storedOldDate.ifBlank { dateKey }
+                    newDateVal = ""
+                } else if (wasChanged || changed) {
+                    changed = true
+                    if (oldTimeVal.isBlank()) oldTimeVal = storedOldTime
+                    if (oldDateVal.isBlank()) oldDateVal = storedOldDate
+                    if (newDateVal.isBlank()) newDateVal = storedNewDate
                 }
-                newHist.put(key, prevRec)
+            } else if (prevXRec != null) {
+                // Detect true cross-day move: ship disappeared from prevDateKey and now appears on dateKey!
+                val prevDate = prevXRec.optString("lastDateKey", "").trim()
+                val prevTime = prevXRec.optString("lastTime", "").trim()
+                val prevPresentNow = prevDate.isNotBlank() && presentDayKeys.contains("$prevDate|$type|$canon")
+                if (prevDate.isNotBlank() && prevDate != dateKey && !prevPresentNow && prevTime.isNotBlank()) {
+                    changed = true
+                    oldTimeVal = prevXRec.optString("oldTime").trim().ifBlank { prevTime }
+                    oldDateVal = prevXRec.optString("oldDateKey").trim().ifBlank { prevDate }
+                    newDateVal = dateKey
+                }
+            }
+
+            if (changed) {
+                val span = ShipRepository.resolveRescheduleDates(
+                    baseDateKey = dateKey,
+                    oldTime = oldTimeVal,
+                    newTime = curTime,
+                    explicitOldDateKey = oldDateVal,
+                    explicitNewDateKey = newDateVal
+                )
+                ship.put("isRescheduled", true)
+                if (oldTimeVal.isNotBlank()) ship.put("oldTime", oldTimeVal)
+                ship.put("oldDateKey", span.oldDateKey)
+                ship.put("newDateKey", span.newDateKey)
+                ship.put("isCrossDay", span.isCrossDay)
+
+                val rec = JSONObject().apply {
+                    put("lastDateKey", dateKey)
+                    put("lastTime", curTime)
+                    put("oldTime", oldTimeVal)
+                    put("oldDateKey", span.oldDateKey)
+                    put("newDateKey", span.newDateKey)
+                    put("changed", true)
+                }
+                newHist.put(dayKey, rec)
+                newHist.put(xdayKey, JSONObject(rec.toString()))
+            } else {
+                val rec = JSONObject().apply {
+                    put("lastDateKey", dateKey)
+                    put("lastTime", curTime)
+                    put("oldTime", "")
+                    put("oldDateKey", dateKey)
+                    put("newDateKey", dateKey)
+                    put("changed", false)
+                }
+                newHist.put(dayKey, rec)
+                if (!presentDayKeys.contains("$todayKey|$type|$canon") || dateKey == todayKey) {
+                    newHist.put(xdayKey, JSONObject(rec.toString()))
+                }
             }
         }
 
@@ -1516,6 +1594,7 @@ class MainActivity : AppCompatActivity() {
         val stripe: View,
         val nameTv: TextView,
         val etaTv: TextView,
+        val rescheduleTv: TextView,
         val metaTv: TextView
     )
 
@@ -1566,16 +1645,24 @@ class MainActivity : AppCompatActivity() {
                 top.addView(etaTv)
                 inner.addView(top)
 
+                val rescheduleTv = TextView(this@MainActivity).apply {
+                    textSize = 12f
+                    setTypeface(null, Typeface.BOLD)
+                    setPadding(0, dp(4), 0, 0)
+                    visibility = View.GONE
+                }
+                inner.addView(rescheduleTv)
+
                 val metaTv = TextView(this@MainActivity).apply {
                     textSize = 12f
-                    setPadding(0, dp(5), 0, 0)
+                    setPadding(0, dp(4), 0, 0)
                     setLineSpacing(dp(2).toFloat(), 1f)
                 }
                 inner.addView(metaTv)
                 outer.addView(stripe)
                 outer.addView(inner)
 
-                holder = ShipViewHolder(outer, stripe, nameTv, etaTv, metaTv)
+                holder = ShipViewHolder(outer, stripe, nameTv, etaTv, rescheduleTv, metaTv)
                 outer.tag = holder
                 view = outer
             } else {
@@ -1588,6 +1675,21 @@ class MainActivity : AppCompatActivity() {
             val isCancelled = ship.optBoolean("isCancelled", false)
             val isRescheduled = !isCancelled && ship.optBoolean("isRescheduled", false)
             val timeStr = ship.optString("time").trim()
+            val oldTime = ship.optString("oldTime").trim()
+            val baseDateKey = ship.optString("dateKey", selectedDateKey)
+
+            val span = if (isRescheduled && oldTime.isNotBlank() && timeStr.isNotBlank()) {
+                ShipRepository.resolveRescheduleDates(
+                    baseDateKey = baseDateKey,
+                    oldTime = oldTime,
+                    newTime = timeStr,
+                    explicitOldDateKey = ship.optString("oldDateKey"),
+                    explicitNewDateKey = ship.optString("newDateKey")
+                )
+            } else {
+                ShipRepository.RescheduleSpan(baseDateKey, baseDateKey, false)
+            }
+            val isCrossDay = isRescheduled && span.isCrossDay
 
             val normalCol = when (type) {
                 "out" -> colOut
@@ -1602,6 +1704,7 @@ class MainActivity : AppCompatActivity() {
 
             val etaLabel = when {
                 isCancelled -> if (timeStr.isNotBlank()) "HỦY • $timeStr" else "HỦY"
+                isCrossDay && timeStr.isNotBlank() -> "ETA $timeStr (${ShipRepository.formatDateShort(span.newDateKey)})"
                 timeStr.isNotBlank() -> "ETA $timeStr"
                 else -> "ETA --:--"
             }
@@ -1631,6 +1734,17 @@ class MainActivity : AppCompatActivity() {
                 holder.etaTv.background = it
             }
             etaBg.setColor(Color.argb(42, Color.red(statusColor), Color.green(statusColor), Color.blue(statusColor)))
+
+            // For cross-day rescheduled vessels, display "expected time & date - changed time & date" clearly!
+            if (isCrossDay && oldTime.isNotBlank() && timeStr.isNotBlank()) {
+                val oldDShort = ShipRepository.formatDateShort(span.oldDateKey)
+                val newDShort = ShipRepository.formatDateShort(span.newDateKey)
+                holder.rescheduleTv.text = "⏱ $oldTime $oldDShort - $timeStr $newDShort"
+                holder.rescheduleTv.setTextColor(colYellow)
+                holder.rescheduleTv.visibility = View.VISIBLE
+            } else {
+                holder.rescheduleTv.visibility = View.GONE
+            }
 
             val metaLines = mutableListOf<String>()
             val route = ship.optString("route").trim()
@@ -1684,7 +1798,8 @@ class MainActivity : AppCompatActivity() {
     private fun showDetailDialog(ship: JSONObject) {
         val name = ship.optString("name", "Chi tiết tàu")
         val type = ship.optString("type", "in")
-        val dateStr = ship.optString("dateDisplay", ShipRepository.formatDateFull(selectedDateKey))
+        val baseDateKey = ship.optString("dateKey", selectedDateKey)
+        val dateStr = ship.optString("dateDisplay", ShipRepository.formatDateFull(baseDateKey))
         val timeStr = ship.optString("time").trim()
         val oldTime = ship.optString("oldTime").trim()
         val route = ship.optString("route").trim()
@@ -1695,6 +1810,22 @@ class MainActivity : AppCompatActivity() {
         val isCancelled = ship.optBoolean("isCancelled", false)
         val isRescheduled = !isCancelled && ship.optBoolean("isRescheduled", false)
 
+        val span = if (isRescheduled && oldTime.isNotBlank() && timeStr.isNotBlank()) {
+            ShipRepository.resolveRescheduleDates(
+                baseDateKey = baseDateKey,
+                oldTime = oldTime,
+                newTime = timeStr,
+                explicitOldDateKey = ship.optString("oldDateKey"),
+                explicitNewDateKey = ship.optString("newDateKey")
+            )
+        } else {
+            ShipRepository.RescheduleSpan(baseDateKey, baseDateKey, false)
+        }
+        val isCrossDay = isRescheduled && span.isCrossDay
+        val oldDateFull = ShipRepository.formatDateFull(span.oldDateKey)
+        val newDateFull = ShipRepository.formatDateFull(span.newDateKey)
+        val newDateShort = ShipRepository.formatDateShort(span.newDateKey)
+
         val typeColor = when (type) { "out" -> colOut; "move" -> colMove; else -> colIn }
         val typeText = when (type) { "out" -> "Rời cảng"; "move" -> "Dời cảng"; else -> "Cập cảng" }
         val statusColor = when {
@@ -1704,6 +1835,7 @@ class MainActivity : AppCompatActivity() {
         }
         val etaBadgeText = when {
             isCancelled -> if (timeStr.isNotBlank()) "HỦY • $timeStr" else "ĐÃ HỦY"
+            isCrossDay && timeStr.isNotBlank() -> "ĐỔI GIỜ • $timeStr ($newDateShort)"
             isRescheduled -> if (timeStr.isNotBlank()) "ĐỔI GIỜ • $timeStr" else "ĐỔI GIỜ"
             timeStr.isNotBlank() -> "ETA $timeStr"
             else -> "ETA --:--"
@@ -1762,22 +1894,49 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(8), dp(2), dp(8), dp(2))
         }
         val dateTv = TextView(this).apply {
-            text = "📅 $dateStr"
+            text = if (isCrossDay) "📅 $oldDateFull - $newDateFull" else "📅 $dateStr"
             textSize = 12f
             setTextColor(colMuted)
             setPadding(dp(8), 0, 0, 0)
         }
         subRow.addView(typePill)
         subRow.addView(dateTv)
-        if (isRescheduled && oldTime.isNotBlank() && timeStr.isNotBlank()) {
+        if (isRescheduled && !isCrossDay && oldTime.isNotBlank() && timeStr.isNotBlank()) {
             subRow.addView(TextView(this).apply {
-                text = " • ⏱ $oldTime → $timeStr"
+                text = " • ⏱ $oldTime - $timeStr"
                 textSize = 12f
                 setTypeface(null, Typeface.BOLD)
                 setTextColor(colYellow)
             })
         }
-        root.addView(subRow, mlp(12))
+        root.addView(subRow, mlp(if (isCrossDay) 10 else 12))
+
+        // Highlighted Cross-Day Reschedule Banner ("từ giờ và ngày dự kiến - giờ và ngày đổi")
+        if (isCrossDay && oldTime.isNotBlank() && timeStr.isNotBlank()) {
+            val reschedCard = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), dp(9), dp(12), dp(9))
+                background = bgBox(
+                    Color.argb(if (isLight) 28 else 36, Color.red(colYellow), Color.green(colYellow), Color.blue(colYellow)),
+                    colYellow,
+                    1,
+                    12
+                )
+            }
+            reschedCard.addView(TextView(this).apply {
+                text = "⏱ Đổi giờ qua ngày (Dự kiến - Đổi mới)"
+                textSize = 11f
+                setTextColor(colYellow)
+            })
+            reschedCard.addView(TextView(this).apply {
+                text = "$oldTime $oldDateFull - $timeStr $newDateFull"
+                textSize = 14f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(colYellow)
+                setPadding(0, dp(3), 0, 0)
+            })
+            root.addView(reschedCard, mlp(10))
+        }
 
         // 3. Technical Dimension Tiles (Dài / Mớn / DWT / GRT)
         val metrics = mutableListOf<Pair<String, String>>()
@@ -1817,7 +1976,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         // 5. Structured 2-Column Details Table (filters out STT & redundant raw columns)
-        val copyLines = mutableListOf("🚢 $name ($typeText • ${if (timeStr.isNotBlank()) "ETA $timeStr" else dateStr})")
+        val copyTimeSummary = when {
+            isCancelled -> if (timeStr.isNotBlank()) "ĐÃ HỦY ($timeStr)" else "ĐÃ HỦY"
+            isCrossDay && oldTime.isNotBlank() && timeStr.isNotBlank() -> "Đổi giờ: $oldTime $oldDateFull - $timeStr $newDateFull"
+            isRescheduled && oldTime.isNotBlank() && timeStr.isNotBlank() -> "Đổi giờ: $oldTime - $timeStr ($dateStr)"
+            timeStr.isNotBlank() -> "ETA $timeStr"
+            else -> dateStr
+        }
+        val copyLines = mutableListOf("🚢 $name ($typeText • $copyTimeSummary)")
         if (route.isNotBlank()) copyLines.add("- Cầu bến: $route")
         if (ship.optString("spec").isNotBlank()) copyLines.add("- Thông số: ${ship.optString("spec")}")
 

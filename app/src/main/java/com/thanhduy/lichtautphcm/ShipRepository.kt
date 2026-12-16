@@ -92,10 +92,18 @@ object ShipRepository {
         val rowStruck: Boolean
     )
 
+    data class RescheduleSpan(
+        val oldDateKey: String,
+        val newDateKey: String,
+        val isCrossDay: Boolean
+    )
+
     private data class TimeParseResult(
         val time: String,
         val oldTime: String,
-        val rescheduled: Boolean
+        val rescheduled: Boolean,
+        val oldDateKey: String = "",
+        val newDateKey: String = ""
     )
 
     private data class VesselDimensions(
@@ -187,6 +195,64 @@ object ShipRepository {
     fun formatDateDash(dateKey: String): String {
         val parts = dateKey.split("-")
         return if (parts.size == 3) "${parts[2]}-${parts[1]}-${parts[0]}" else dateKey
+    }
+
+    fun addDaysToDateKey(dateKey: String, deltaDays: Int): String {
+        val parts = dateKey.split("-")
+        if (parts.size != 3) return dateKey
+        val y = parts[0].toIntOrNull() ?: return dateKey
+        val mo = parts[1].toIntOrNull() ?: return dateKey
+        val d = parts[2].toIntOrNull() ?: return dateKey
+        return runCatching {
+            val cal = Calendar.getInstance(vnTz).apply {
+                set(Calendar.YEAR, y)
+                set(Calendar.MONTH, mo - 1)
+                set(Calendar.DAY_OF_MONTH, d)
+                add(Calendar.DAY_OF_MONTH, deltaDays)
+            }
+            String.format(
+                Locale.US,
+                "%04d-%02d-%02d",
+                cal.get(Calendar.YEAR),
+                cal.get(Calendar.MONTH) + 1,
+                cal.get(Calendar.DAY_OF_MONTH)
+            )
+        }.getOrDefault(dateKey)
+    }
+
+    /**
+     * Resolves expected date (oldDateKey) and rescheduled date (newDateKey) for a time change.
+     * Automatically detects midnight rollover (e.g. 21:00 on 16/12 -> 01:00 on 17/12) when explicit dates aren't separate.
+     */
+    fun resolveRescheduleDates(
+        baseDateKey: String,
+        oldTime: String,
+        newTime: String,
+        explicitOldDateKey: String = "",
+        explicitNewDateKey: String = ""
+    ): RescheduleSpan {
+        val base = baseDateKey.trim()
+        val expOld = explicitOldDateKey.trim()
+        val expNew = explicitNewDateKey.trim()
+        if (expOld.isNotEmpty() && expNew.isNotEmpty()) {
+            return RescheduleSpan(expOld, expNew, expOld != expNew)
+        }
+        if (expOld.isNotEmpty() && base.isNotEmpty() && expOld != base) {
+            return RescheduleSpan(expOld, base, true)
+        }
+        if (expNew.isNotEmpty() && base.isNotEmpty() && expNew != base) {
+            return RescheduleSpan(base, expNew, true)
+        }
+        val oldMin = extractSortMinutes(oldTime)
+        val newMin = extractSortMinutes(newTime)
+        if (base.isNotEmpty() && oldMin in 0..1439 && newMin in 0..1439 && oldMin != newMin) {
+            val diff = oldMin - newMin
+            val crossedMidnight = (diff > 12 * 60) || (oldMin >= 18 * 60 && newMin <= 8 * 60 && diff >= 10 * 60)
+            if (crossedMidnight) {
+                return RescheduleSpan(base, addDaysToDateKey(base, 1), true)
+            }
+        }
+        return RescheduleSpan(base, base, false)
     }
 
     fun nowVnTime(): String {
@@ -460,6 +526,12 @@ object ShipRepository {
             if (winner.optString("oldTime").isBlank() && loser.optString("oldTime").isNotBlank()) {
                 winner.put("oldTime", loser.optString("oldTime"))
             }
+            if (winner.optString("oldDateKey").isBlank() && loser.optString("oldDateKey").isNotBlank()) {
+                winner.put("oldDateKey", loser.optString("oldDateKey"))
+            }
+            if (winner.optString("newDateKey").isBlank() && loser.optString("newDateKey").isNotBlank()) {
+                winner.put("newDateKey", loser.optString("newDateKey"))
+            }
         }
         val winTime = winner.optString("time").trim()
         val loseTime = loser.optString("time").trim()
@@ -515,6 +587,8 @@ object ShipRepository {
         val isCancelled = cv.optBoolean("isCancelled", false) || ht.optBoolean("isCancelled", false)
         val isRescheduled = !isCancelled && (cv.optBoolean("isRescheduled", false) || ht.optBoolean("isRescheduled", false))
         val oldTime = ht.optString("oldTime").ifBlank { cv.optString("oldTime") }
+        val oldDateKey = ht.optString("oldDateKey").ifBlank { cv.optString("oldDateKey") }
+        val newDateKey = ht.optString("newDateKey").ifBlank { cv.optString("newDateKey") }
 
         val cvRoute = cv.optString("route").trim()
         val htRoute = ht.optString("route").trim()
@@ -577,6 +651,8 @@ object ShipRepository {
             put("name", bestName)
             put("time", bestTime)
             put("oldTime", oldTime)
+            put("oldDateKey", oldDateKey)
+            put("newDateKey", newDateKey)
             put("isRescheduled", isRescheduled)
             put("isCancelled", isCancelled)
             put("sortMinutes", bestSortMin)
@@ -2889,6 +2965,8 @@ object ShipRepository {
                     put("name", name)
                     put("time", time)
                     put("oldTime", timeInfo.oldTime)
+                    put("oldDateKey", timeInfo.oldDateKey)
+                    put("newDateKey", timeInfo.newDateKey)
                     put("isRescheduled", isRescheduled)
                     put("isCancelled", isCancelled)
                     put("sortMinutes", sortMinutes)
@@ -3040,11 +3118,16 @@ object ShipRepository {
         if (matches.size >= 2) {
             val first = matches.first()
             val last = matches.last()
-            val changed = first != last
+            val cellDates = extractAllDistinctDates(raw, buildContextDateWindow()).toList()
+            val expOldDate = if (cellDates.size >= 2) cellDates.first() else ""
+            val expNewDate = if (cellDates.size >= 2) cellDates.last() else ""
+            val changed = (first != last) || (expOldDate.isNotEmpty() && expOldDate != expNewDate)
             return TimeParseResult(
                 time = last,
                 oldTime = if (changed) first else "",
-                rescheduled = changed || cellHasStrike
+                rescheduled = changed || cellHasStrike,
+                oldDateKey = expOldDate,
+                newDateKey = expNewDate
             )
         }
         if (matches.size == 1) {
@@ -3069,7 +3152,7 @@ object ShipRepository {
         return null
     }
 
-    private fun extractSortMinutes(timeStr: String): Int {
+    fun extractSortMinutes(timeStr: String): Int {
         val m = timeRegex.find(timeStr)
         if (m != null) {
             val h = m.groupValues[1].toIntOrNull()

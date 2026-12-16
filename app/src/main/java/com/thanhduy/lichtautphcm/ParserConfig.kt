@@ -11,7 +11,7 @@ import java.util.concurrent.TimeUnit
 object ParserConfig {
 
     private const val PREFS_NAME = "lich_tau_prefs"
-    private const val KEY_RULES_JSON = "parser_rules_cache_v16"
+    private const val KEY_RULES_JSON = "parser_rules_cache_v17"
     private const val KEY_LAST_CHECK = "parser_rules_last_check_ms"
     private const val DEFAULT_REPO = "tranthanhduy27042002-glitch/LichTauTPHCM"
     private const val MIN_AUTO_REFRESH_MS = 30L * 60L * 1000L
@@ -54,7 +54,7 @@ object ParserConfig {
 
     fun defaultRules(): Rules {
         return Rules(
-            rulesVersion = "3.1.0-local",
+            rulesVersion = "3.2.0-local",
             announcement = "",
             autoSyncMinutes = 15,
             dualSourceTomorrowHour = 15,
