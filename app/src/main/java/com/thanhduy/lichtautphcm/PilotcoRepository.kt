@@ -270,7 +270,7 @@ object PilotcoRepository {
         val contextWindow = buildContextDateWindow()
         val body = doc.body() ?: return false
         for (el in body.select("h1, h2, h3, h4, h5, caption, strong, b, button, a, .title, .active, input[value], option[selected], td, th, p, span, font")) {
-            if (el.selectFirst("table") != null) continue
+            if (el.select("table").any { it !== el }) continue
             val txt = when (el.tagName().lowercase(Locale.US)) {
                 "input" -> el.attr("value").trim()
                 "option" -> "${el.text()} ${el.attr("value")}".trim()
@@ -412,7 +412,10 @@ object PilotcoRepository {
         // Pre-mark all leaf ship data tables so we never treat rows inside them as outer date headings
         val leafShipTables = IdentityHashMap<Element, List<GridRow>>()
         for (tbl in doc.select("table")) {
-            if (tbl.selectFirst("table") != null) continue
+            val hasNestedDataTable = tbl.select("table").any { inner ->
+                inner !== tbl && runCatching { getDirectTableRows(inner).size >= 2 }.getOrDefault(false)
+            }
+            if (hasNestedDataTable) continue
             val rawRows = runCatching { getDirectTableRows(tbl) }.getOrDefault(emptyList())
             if (rawRows.size < 2) continue
             val grid = expandTableGrid(rawRows)
@@ -472,7 +475,7 @@ object PilotcoRepository {
             }
 
             // Case 2: Non-ship element (could be a date heading, 1-row banner <table>, <font>, <td>, <h1..h6>, <div>, etc.)
-            val containsShipTable = el.select("table").any { leafShipTables.containsKey(it) }
+            val containsShipTable = el.select("table").any { it !== el && leafShipTables.containsKey(it) }
             if (!containsShipTable) {
                 val rawText = when (tag) {
                     "input" -> el.attr("value").trim()
@@ -821,7 +824,8 @@ object PilotcoRepository {
         allowCompactDigits: Boolean = false
     ): Set<String> {
         if (rawText.isNullOrBlank()) return emptySet()
-        val cleaned = updateClauseRegex.replace(rawText, " ").trim().ifBlank { rawText.trim() }
+        val cleaned = updateClauseRegex.replace(rawText, " ").trim()
+        if (cleaned.isEmpty()) return emptySet()
         val found = LinkedHashSet<String>()
 
         for (m in isoDateRegex.findAll(cleaned)) {
@@ -920,7 +924,7 @@ object PilotcoRepository {
         val body = doc.body() ?: return null
         val allDates = LinkedHashSet<String>()
         for (el in body.select("h1, h2, h3, h4, h5, caption, strong, b, .title, .page-title, .active, input[value], option[selected]")) {
-            if (el.selectFirst("table") != null) continue
+            if (el.select("table").any { it !== el }) continue
             val t = if (el.tagName().equals("input", ignoreCase = true)) el.attr("value") else el.text()
             if (t.length in 4..200) {
                 allDates.addAll(extractDistinctDates(t, contextWindow, allowShortSlash = true))

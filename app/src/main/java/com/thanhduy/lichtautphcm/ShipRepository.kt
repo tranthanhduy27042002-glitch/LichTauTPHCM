@@ -66,7 +66,9 @@ object ShipRepository {
     private val diacriticsRegex = Regex("""\p{InCombiningDiacriticalMarks}+""")
     private val leadingSymbolsRegex = Regex("""^[\s*•\-+#.,;:()\[\]]+""")
     private val trailingSymbolsRegex = Regex("""[\s*•]+$""")
-    private val trailingParenFlagRegex = Regex("""\s*\([^)]{1,12}\)\s*$""")
+    private val trailingParenFlagRegex = Regex("""\s*\([^)]{1,20}\)\s*$""")
+    private val trailingCallsignRegex = Regex("""\s*/\s*(?=[A-Z0-9]{3,8}$)(?=.*\d)[A-Z0-9]{3,8}$""", RegexOption.IGNORE_CASE)
+    private val leadingZeroNumberRegex = Regex("""(?<![0-9])0+(\d+)""")
     private val vesselPrefixRegex = Regex("""^(?:M/V|MV|M\.V\.?|S/V|SV|TÀU|TAU)\s+""", RegexOption.IGNORE_CASE)
     private val nonAlnumRegex = Regex("""[^a-z0-9]""")
     private val multiSpaceRegex = Regex("""\s+""")
@@ -303,8 +305,29 @@ object ShipRepository {
         if (withoutFlag.length >= 3) {
             cleaned = withoutFlag
         }
+        val withoutCallsign = trailingCallsignRegex.replace(cleaned, "").trim()
+        if (withoutCallsign.length >= 3) {
+            cleaned = withoutCallsign
+        }
         val ascii = stripVietnameseDiacritics(cleaned)
-        return nonAlnumRegex.replace(ascii, "")
+        val normNumbers = leadingZeroNumberRegex.replace(ascii, "$1")
+        return nonAlnumRegex.replace(normNumbers, "")
+    }
+
+    private fun cleanDisplayNameForMerge(cvName: String, htName: String): String {
+        val cvNoCs = trailingCallsignRegex.replace(cvName, "").trim()
+        val htNoCs = trailingCallsignRegex.replace(htName, "").trim()
+        val a = if (cvNoCs.length >= 3) cvNoCs else cvName
+        val b = if (htNoCs.length >= 3) htNoCs else htName
+        // Prefer the version with Vietnamese accents if same base, else longer clean name
+        val aHasDiac = vnDiacriticCharRegex.containsMatchIn(a)
+        val bHasDiac = vnDiacriticCharRegex.containsMatchIn(b)
+        return when {
+            aHasDiac && !bHasDiac && canonicalShipKey(a) == canonicalShipKey(b) -> a
+            bHasDiac && !aHasDiac && canonicalShipKey(a) == canonicalShipKey(b) -> b
+            b.length >= a.length -> b
+            else -> a
+        }
     }
 
     fun normalizeNameForSort(rawName: String): String {
@@ -416,6 +439,25 @@ object ShipRepository {
         }
     }
 
+    private fun areSimilarVesselSpecs(a: JSONObject, b: JSONObject): Boolean {
+        val loaA = a.optString("loa").replace(",", ".").toDoubleOrNull()
+        val loaB = b.optString("loa").replace(",", ".").toDoubleOrNull()
+        if (loaA != null && loaB != null && abs(loaA - loaB) <= 3.0) return true
+        val minA = a.optInt("sortMinutes", 9999)
+        val minB = b.optInt("sortMinutes", 9999)
+        if (minA in 1..1439 && minB in 1..1439 && abs(minA - minB) <= 90) return true
+        return false
+    }
+
+    private fun isFuzzySameShipName(canonA: String, canonB: String): Boolean {
+        if (canonA.isEmpty() || canonB.isEmpty()) return false
+        if (canonA == canonB) return true
+        val shorter = if (canonA.length <= canonB.length) canonA else canonB
+        val longer = if (canonA.length <= canonB.length) canonB else canonA
+        if (shorter.length < 5) return false
+        return longer.startsWith(shorter) || longer.endsWith(shorter)
+    }
+
     fun mergeAndDeduplicate(cangvuRaw: List<JSONObject>, pilotcoRaw: List<JSONObject>): List<JSONObject> {
         val cvList = dedupWithinSource(cangvuRaw, isCangVu = true)
         val htList = dedupWithinSource(pilotcoRaw, isCangVu = false)
@@ -423,7 +465,8 @@ object ShipRepository {
         val matchedHtIndices = HashSet<Int>()
         val result = mutableListOf<JSONObject>()
 
-        val cvUnmatched = mutableListOf<JSONObject>()
+        // Pass 1: Exact match on (dateKey, type, canonKey)
+        val cvPass2 = mutableListOf<JSONObject>()
         for (cv in cvList) {
             val cvDate = cv.optString("dateKey")
             val cvType = cv.optString("type")
@@ -446,11 +489,41 @@ object ShipRepository {
                 matchedHtIndices.add(matchIdx)
                 result.add(combineRecords(cv, htList[matchIdx]))
             } else {
-                cvUnmatched.add(cv)
+                cvPass2.add(cv)
             }
         }
 
-        for (cv in cvUnmatched) {
+        // Pass 2: Same (dateKey, type) with fuzzy tug+barge / suffix match corroborated by LOA or time
+        val cvPass3 = mutableListOf<JSONObject>()
+        for (cv in cvPass2) {
+            val cvDate = cv.optString("dateKey")
+            val cvType = cv.optString("type")
+            val cvCanon = cv.optString("canonKey")
+
+            var matchIdx = -1
+            for (i in htList.indices) {
+                if (matchedHtIndices.contains(i)) continue
+                val ht = htList[i]
+                if (ht.optString("dateKey") == cvDate &&
+                    ht.optString("type") == cvType &&
+                    isFuzzySameShipName(cvCanon, ht.optString("canonKey")) &&
+                    areSimilarVesselSpecs(cv, ht)
+                ) {
+                    matchIdx = i
+                    break
+                }
+            }
+
+            if (matchIdx >= 0) {
+                matchedHtIndices.add(matchIdx)
+                result.add(combineRecords(cv, htList[matchIdx]))
+            } else {
+                cvPass3.add(cv)
+            }
+        }
+
+        // Pass 3: Same (dateKey, canonKey) across sources when movement type wasn't explicitly conflicting
+        for (cv in cvPass3) {
             val cvDate = cv.optString("dateKey")
             val cvCanon = cv.optString("canonKey")
             val cvType = cv.optString("type")
@@ -464,7 +537,6 @@ object ShipRepository {
                 if (ht.optString("dateKey") == cvDate && ht.optString("canonKey") == cvCanon) {
                     val htType = ht.optString("type")
                     val htExplicit = ht.optBoolean("typeExplicit", false)
-                    // Never collapse two different EXPLICIT movements (e.g., ship arrives in morning & departs/shifts same day)
                     if (cvExplicit && htExplicit && cvType != htType) continue
                     val htMin = ht.optInt("sortMinutes", 9999)
                     val eitherNoRealTime = (cvMin == 9999 || cvMin == 0) || (htMin == 9999 || htMin == 0)
@@ -490,7 +562,27 @@ object ShipRepository {
             }
         }
 
-        return sortShipsAZ(result)
+        // Final guarantee: NEVER allow two entries with identical (dateKey, type, canonKey) in the same tab!
+        val finalMap = LinkedHashMap<String, JSONObject>()
+        for (item in result) {
+            val canon = item.optString("canonKey").ifBlank { canonicalShipKey(item.optString("name")) }
+            val k = "${item.optString("dateKey")}|${item.optString("type")}|$canon"
+            val ex = finalMap[k]
+            if (ex == null) {
+                finalMap[k] = item
+            } else {
+                val mergedItem = if (ex.optBoolean("fromCangVu", false) && item.optBoolean("fromPilotco", false)) {
+                    combineRecords(ex, item)
+                } else if (item.optBoolean("fromCangVu", false) && ex.optBoolean("fromPilotco", false)) {
+                    combineRecords(item, ex)
+                } else {
+                    mergeSameSourceDuplicate(ex, item)
+                }
+                finalMap[k] = mergedItem
+            }
+        }
+
+        return sortShipsAZ(finalMap.values.toList())
     }
 
     private fun dedupWithinSource(items: List<JSONObject>, isCangVu: Boolean): List<JSONObject> {
@@ -563,7 +655,7 @@ object ShipRepository {
     private fun combineRecords(cv: JSONObject, ht: JSONObject): JSONObject {
         val cvName = cv.optString("name")
         val htName = ht.optString("name")
-        val bestName = if (htName.length >= cvName.length) htName else cvName
+        val bestName = cleanDisplayNameForMerge(cvName, htName)
 
         val cvExplicit = cv.optBoolean("typeExplicit", false)
         val htExplicit = ht.optBoolean("typeExplicit", false)
@@ -576,19 +668,39 @@ object ShipRepository {
 
         val cvTime = cv.optString("time").trim()
         val htTime = ht.optString("time").trim()
+        val cvReal = cvTime.isNotBlank() && cvTime != "00:00"
+        val htReal = htTime.isNotBlank() && htTime != "00:00"
         val bestTime = when {
-            htTime.isNotBlank() && htTime != "00:00" -> htTime
-            cvTime.isNotBlank() && cvTime != "00:00" -> cvTime
+            htReal -> htTime
+            cvReal -> cvTime
             htTime.isNotBlank() -> htTime
             else -> cvTime
         }
         val bestSortMin = extractSortMinutes(bestTime)
 
         val isCancelled = cv.optBoolean("isCancelled", false) || ht.optBoolean("isCancelled", false)
-        val isRescheduled = !isCancelled && (cv.optBoolean("isRescheduled", false) || ht.optBoolean("isRescheduled", false))
-        val oldTime = ht.optString("oldTime").ifBlank { cv.optString("oldTime") }
-        val oldDateKey = ht.optString("oldDateKey").ifBlank { cv.optString("oldDateKey") }
-        val newDateKey = ht.optString("newDateKey").ifBlank { cv.optString("newDateKey") }
+        var isRescheduled = !isCancelled && (cv.optBoolean("isRescheduled", false) || ht.optBoolean("isRescheduled", false))
+        var oldTime = ht.optString("oldTime").ifBlank { cv.optString("oldTime") }
+        var oldDateKey = ht.optString("oldDateKey").ifBlank { cv.optString("oldDateKey") }
+        var newDateKey = ht.optString("newDateKey").ifBlank { cv.optString("newDateKey") }
+
+        // If BOTH Cảng vụ (earlier planned time) & Hoa tiêu (updated live boarding time) have real times differing >= 60 min,
+        // automatically flag as rescheduled so user immediately sees yellow highlight & before/after date-time!
+        if (!isCancelled && !isRescheduled && cvReal && htReal && cvTime != htTime) {
+            val cvMin = extractSortMinutes(cvTime)
+            val htMin = extractSortMinutes(htTime)
+            if (cvMin in 0..1439 && htMin in 0..1439) {
+                val linearDiff = abs(cvMin - htMin)
+                val circularDiff = minOf(linearDiff, 1440 - linearDiff)
+                if (circularDiff >= 60) {
+                    isRescheduled = true
+                    oldTime = cvTime
+                    val span = resolveRescheduleDates(cv.optString("dateKey"), cvTime, htTime)
+                    oldDateKey = span.oldDateKey
+                    newDateKey = span.newDateKey
+                }
+            }
+        }
 
         val cvRoute = cv.optString("route").trim()
         val htRoute = ht.optString("route").trim()
@@ -1561,7 +1673,8 @@ object ShipRepository {
     private fun extractAllDistinctDates(text: String?, validWindow: Set<String>): Set<String> {
         if (text.isNullOrBlank()) return emptySet()
         val found = LinkedHashSet<String>()
-        val clean = updateClauseRegex.replace(text, " ").trim().ifBlank { text.trim() }
+        val clean = updateClauseRegex.replace(text, " ").trim()
+        if (clean.isEmpty()) return emptySet()
 
         for (m in isoDateRegex.findAll(clean)) {
             val y = m.groupValues[1].toIntOrNull() ?: continue
@@ -1852,7 +1965,7 @@ object ShipRepository {
 
     private fun isLeafDataTable(table: Element): Boolean {
         if (!table.tagName().equals("table", ignoreCase = true)) return false
-        if (table.selectFirst("table") != null) return false
+        if (table.select("table").any { it !== table }) return false
         return runCatching { getDirectTableRows(table).size >= 2 }.getOrDefault(false)
     }
 

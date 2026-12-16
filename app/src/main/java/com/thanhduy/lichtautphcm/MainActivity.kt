@@ -62,7 +62,7 @@ class MainActivity : AppCompatActivity() {
 
     private companion object {
         const val PREFS = "lich_tau_prefs"
-        const val K_CACHE = "ship_cache_v19"
+        const val K_CACHE = "ship_cache_v20"
         const val K_TIME_HIST = "ship_time_hist_v3"
         const val K_LAST_OTA_CHECK = "last_ota_check_ms"
         const val K_REPO = "ota_repo_v1"
@@ -776,9 +776,7 @@ class MainActivity : AppCompatActivity() {
         val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         // Clean up any legacy cache keys so old yesterday Hoa tiêu data is completely wiped
         val ed = prefs.edit()
-        for (v in 1..18) ed.remove("ship_cache_v$v")
-        ed.remove("ship_time_hist_v1")
-        ed.remove("ship_time_hist_v2")
+        for (v in 1..19) ed.remove("ship_cache_v$v")
         ed.apply()
 
         val raw = prefs.getString(K_CACHE, null)
@@ -929,12 +927,14 @@ class MainActivity : AppCompatActivity() {
             val type = ship.optString("type", "in")
             val canon = ship.optString("canonKey").ifBlank { ShipRepository.canonicalShipKey(ship.optString("name")) }
             val curTime = ship.optString("time").trim()
-            if (dateKey.isBlank() || canon.isBlank() || curTime.isBlank() || curTime == "00:00") continue
+            if (dateKey.isBlank() || canon.isBlank() || curTime.isBlank()) continue
 
             val dayKey = "$dateKey|$type|$canon"
             val xdayKey = "xday|$type|$canon"
             val prevRec = newHist.optJSONObject(dayKey)
             val prevXRec = newHist.optJSONObject(xdayKey)
+            // Skip placeholder 00:00 only when there is no prior real-time history and no explicit reschedule flag
+            if (curTime == "00:00" && prevRec == null && !ship.optBoolean("isRescheduled", false)) continue
 
             var oldTimeVal = ship.optString("oldTime").trim()
             var oldDateVal = ship.optString("oldDateKey").trim()
@@ -1735,11 +1735,18 @@ class MainActivity : AppCompatActivity() {
             }
             etaBg.setColor(Color.argb(42, Color.red(statusColor), Color.green(statusColor), Color.blue(statusColor)))
 
-            // For cross-day rescheduled vessels, display "expected time & date - changed time & date" clearly!
-            if (isCrossDay && oldTime.isNotBlank() && timeStr.isNotBlank()) {
+            // Display yellow before/after time & date for ALL rescheduled vessels (both same-day & cross-day!)
+            if (isRescheduled) {
                 val oldDShort = ShipRepository.formatDateShort(span.oldDateKey)
                 val newDShort = ShipRepository.formatDateShort(span.newDateKey)
-                holder.rescheduleTv.text = "⏱ $oldTime $oldDShort - $timeStr $newDShort"
+                holder.rescheduleTv.text = when {
+                    oldTime.isNotBlank() && timeStr.isNotBlank() ->
+                        "⏱ $oldTime $oldDShort - $timeStr $newDShort"
+                    timeStr.isNotBlank() ->
+                        "⏱ Đổi giờ → $timeStr $newDShort"
+                    else ->
+                        "⏱ Đã đổi giờ"
+                }
                 holder.rescheduleTv.setTextColor(colYellow)
                 holder.rescheduleTv.visibility = View.VISIBLE
             } else {
@@ -1901,35 +1908,38 @@ class MainActivity : AppCompatActivity() {
         }
         subRow.addView(typePill)
         subRow.addView(dateTv)
-        if (isRescheduled && !isCrossDay && oldTime.isNotBlank() && timeStr.isNotBlank()) {
-            subRow.addView(TextView(this).apply {
-                text = " • ⏱ $oldTime - $timeStr"
-                textSize = 12f
-                setTypeface(null, Typeface.BOLD)
-                setTextColor(colYellow)
-            })
-        }
-        root.addView(subRow, mlp(if (isCrossDay) 10 else 12))
+        root.addView(subRow, mlp(if (isRescheduled) 10 else 12))
 
-        // Highlighted Cross-Day Reschedule Banner ("từ giờ và ngày dự kiến - giờ và ngày đổi")
-        if (isCrossDay && oldTime.isNotBlank() && timeStr.isNotBlank()) {
+        // Highlighted Yellow Reschedule Card for ALL rescheduled vessels (same-day & cross-day)
+        if (isRescheduled) {
             val reschedCard = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(12), dp(9), dp(12), dp(9))
                 background = bgBox(
-                    Color.argb(if (isLight) 28 else 36, Color.red(colYellow), Color.green(colYellow), Color.blue(colYellow)),
+                    Color.argb(if (isLight) 28 else 38, Color.red(colYellow), Color.green(colYellow), Color.blue(colYellow)),
                     colYellow,
                     1,
                     12
                 )
             }
             reschedCard.addView(TextView(this).apply {
-                text = "⏱ Đổi giờ qua ngày (Dự kiến - Đổi mới)"
+                text = if (isCrossDay) {
+                    "⏱ Đổi giờ qua ngày (Trước đổi - Sau đổi)"
+                } else {
+                    "⏱ Thông tin đổi giờ (Trước đổi - Sau đổi)"
+                }
                 textSize = 11f
                 setTextColor(colYellow)
             })
             reschedCard.addView(TextView(this).apply {
-                text = "$oldTime $oldDateFull - $timeStr $newDateFull"
+                text = when {
+                    oldTime.isNotBlank() && timeStr.isNotBlank() ->
+                        "$oldTime $oldDateFull - $timeStr $newDateFull"
+                    timeStr.isNotBlank() ->
+                        "Đổi giờ → $timeStr $newDateFull"
+                    else ->
+                        "Tàu đã điều chỉnh giờ"
+                }
                 textSize = 14f
                 setTypeface(null, Typeface.BOLD)
                 setTextColor(colYellow)
@@ -1979,7 +1989,7 @@ class MainActivity : AppCompatActivity() {
         val copyTimeSummary = when {
             isCancelled -> if (timeStr.isNotBlank()) "ĐÃ HỦY ($timeStr)" else "ĐÃ HỦY"
             isCrossDay && oldTime.isNotBlank() && timeStr.isNotBlank() -> "Đổi giờ: $oldTime $oldDateFull - $timeStr $newDateFull"
-            isRescheduled && oldTime.isNotBlank() && timeStr.isNotBlank() -> "Đổi giờ: $oldTime - $timeStr ($dateStr)"
+            isRescheduled && oldTime.isNotBlank() && timeStr.isNotBlank() -> "Đổi giờ: $oldTime $oldDateFull - $timeStr $newDateFull"
             timeStr.isNotBlank() -> "ETA $timeStr"
             else -> dateStr
         }

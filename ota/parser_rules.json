@@ -1,5 +1,5 @@
 {
-  "rulesVersion": "3.2.0-r1",
+  "rulesVersion": "3.3.0-r1",
   "announcement": "",
   "autoSyncMinutes": 15,
   "dualSourceTomorrowHour": 15,
@@ -88,7 +88,9 @@
     "delay",
     "postpone",
     "reschedule",
-    "revised"
+    "revised",
+    "(đg)",
+    "đg"
   ],
   "cancelKeywords": [
     "hủy",
