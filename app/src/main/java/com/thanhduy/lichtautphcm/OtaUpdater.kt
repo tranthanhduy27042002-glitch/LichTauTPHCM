@@ -12,6 +12,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 object OtaUpdater {
@@ -118,8 +119,8 @@ object OtaUpdater {
                         val pct = if (totalBytes > 0) ((downloadedBytes * 100) / totalBytes).toInt().coerceIn(0, 100) else -1
                         if (pct != lastPercent) {
                             lastPercent = pct
-                            val dlMb = String.format("%.2f", downloadedBytes / (1024.0 * 1024.0))
-                            val totMb = if (totalBytes > 0) String.format("%.2f", totalBytes / (1024.0 * 1024.0)) else "?"
+                            val dlMb = String.format(Locale.US, "%.2f", downloadedBytes / (1024.0 * 1024.0))
+                            val totMb = if (totalBytes > 0) String.format(Locale.US, "%.2f", totalBytes / (1024.0 * 1024.0)) else "?"
                             onProgress(if (pct < 0) 50 else pct, dlMb, totMb)
                         }
                     }
@@ -150,7 +151,7 @@ object OtaUpdater {
                 tempFile.copyTo(finalFile, overwrite = true)
                 tempFile.delete()
             }
-            val sizeStr = String.format("%.2f", downloadedBytes / (1024.0 * 1024.0))
+            val sizeStr = String.format(Locale.US, "%.2f", downloadedBytes / (1024.0 * 1024.0))
             onProgress(100, sizeStr, sizeStr)
             return finalFile
         }

@@ -276,9 +276,9 @@ object ShipRepository {
         if (fullMatch != null) {
             val d = fullMatch.groupValues[1].toIntOrNull()
             val mo = fullMatch.groupValues[2].toIntOrNull()
-            var y = fullMatch.groupValues[3].toIntOrNull()
-            if (d != null && mo != null && y != null) {
-                if (y < 100) y += 2000
+            val yRaw = fullMatch.groupValues[3].toIntOrNull()
+            if (d != null && mo != null && yRaw != null) {
+                val y = if (yRaw < 100) yRaw + 2000 else yRaw
                 val res = toDateKey(y, mo, d)
                 if (res != null) return res
             }

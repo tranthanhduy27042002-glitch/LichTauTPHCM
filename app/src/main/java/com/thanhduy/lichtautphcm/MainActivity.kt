@@ -669,9 +669,11 @@ class MainActivity : AppCompatActivity() {
             if (searchQuery.isBlank()) return@filter true
             (s.optString("name") + " " + s.optString("route") + " " + s.optString("spec") + " " +
                 (s.optJSONObject("details")?.toString() ?: "")).lowercase(Locale("vi", "VN")).contains(searchQuery)
-        }.sortedWith(Comparator { a, b ->
-            val cmp = a.optInt("sortMinutes", 9999).compareTo(b.optInt("sortMinutes", 9999))
-            if (cmp != 0) cmp else a.optString("name").compareTo(b.optString("name"))
+        }.sortedWith(object : Comparator<JSONObject> {
+            override fun compare(a: JSONObject, b: JSONObject): Int {
+                val cmp = a.optInt("sortMinutes", 9999).compareTo(b.optInt("sortMinutes", 9999))
+                return if (cmp != 0) cmp else a.optString("name").compareTo(b.optString("name"))
+            }
         })
 
         shipListBox.removeAllViews()

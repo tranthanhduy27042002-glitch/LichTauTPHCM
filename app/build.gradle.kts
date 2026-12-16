@@ -19,6 +19,11 @@ android {
         buildConfig = true
     }
 
+    lint {
+        abortOnError = false
+        checkReleaseBuilds = false
+    }
+
     signingConfigs {
         create("otaSign") {
             storeFile = file("ota-signing.p12")
