@@ -1013,7 +1013,7 @@ object ShipRepository {
         return ""
     }
 
-    private fun submitFormCandidatesForDate(
+    internal fun submitFormCandidatesForDate(
         doc: Document,
         pageUrl: String,
         targetDateKey: String,

@@ -134,18 +134,29 @@ object PilotcoRepository {
                     break
                 }
             }
+            if (combined.none { it.optString("dateKey") == todayKey }) {
+                val yesterdayKey = ShipRepository.getVnDateKey(-1)
+                for (formHtml in ShipRepository.submitFormCandidatesForDate(doc, baseUrl, todayKey, yesterdayKey)) {
+                    if (!htmlConfirmsTargetDate(formHtml, todayKey)) continue
+                    val subOutcome = parsePilotcoDocument(formHtml, todayKey, tomorrowKey, includeTomorrow = false, fallbackDefaultDate = todayKey)
+                    val todayOnly = subOutcome.ships.filter { it.optString("dateKey") == todayKey }
+                    if (todayOnly.isNotEmpty()) {
+                        appendUnique(combined, seen, todayOnly)
+                        break
+                    }
+                }
+            }
         }
 
-        // Only from 15:00 onwards: scan for Tomorrow (17/12) if not already found on main page
+        // Only from 15:00 onwards: scan for Tomorrow (17/12) using ALL 4 HTTP strategies if not already on main page
         if (includeTomorrow && combined.none { it.optString("dateKey") == tomorrowKey }) {
             val doc = Jsoup.parse(baseHtml, baseUrl)
             val todaySigs = buildSignatures(combined.filter { it.optString("dateKey") == todayKey })
-            val tomLinks = findDateCandidateLinks(doc, baseUrl, tomorrowKey, includeRelativeWord = "ngày mai")
             var foundTomorrow = false
 
-            for (u in tomLinks.take(2)) {
-                val subHtml = runCatching { downloadHtmlFresh(u) }.getOrNull() ?: continue
-                val tomShips = extractGenuineTomorrow(subHtml, baseHtml, todaySigs, todayKey, tomorrowKey)
+            // Strategy 1: HTML <form> submission (date inputs, <select> dropdowns, ASP.NET/POST/AJAX)
+            for (formHtml in ShipRepository.submitFormCandidatesForDate(doc, baseUrl, tomorrowKey, todayKey)) {
+                val tomShips = extractGenuineTomorrow(formHtml, baseHtml, todaySigs, todayKey, tomorrowKey)
                 if (tomShips.isNotEmpty()) {
                     appendUnique(combined, seen, tomShips)
                     foundTomorrow = true
@@ -153,11 +164,60 @@ object PilotcoRepository {
                 }
             }
 
+            // Strategy 2: Check iframes embedded on the Pilotco page
+            if (!foundTomorrow) {
+                for (iframe in doc.select("iframe[src]").take(2)) {
+                    val src = iframe.absUrl("src").ifBlank {
+                        runCatching { URI(baseUrl).resolve(iframe.attr("src")).toString() }.getOrDefault("")
+                    }
+                    if (!src.startsWith("http") || src == baseUrl) continue
+                    val ifHtml = runCatching { downloadHtmlFresh(src) }.getOrNull() ?: continue
+                    val directTom = extractGenuineTomorrow(ifHtml, baseHtml, todaySigs, todayKey, tomorrowKey)
+                    if (directTom.isNotEmpty()) {
+                        appendUnique(combined, seen, directTom)
+                        foundTomorrow = true
+                        break
+                    }
+                    val ifDoc = Jsoup.parse(ifHtml, src)
+                    for (formHtml in ShipRepository.submitFormCandidatesForDate(ifDoc, src, tomorrowKey, todayKey)) {
+                        val tomShips = extractGenuineTomorrow(formHtml, ifHtml, todaySigs, todayKey, tomorrowKey)
+                        if (tomShips.isNotEmpty()) {
+                            appendUnique(combined, seen, tomShips)
+                            foundTomorrow = true
+                            break
+                        }
+                    }
+                    if (foundTomorrow) break
+                }
+            }
+
+            // Strategy 3: Explicit <a href> link matching Tomorrow
+            if (!foundTomorrow) {
+                val tomLinks = findDateCandidateLinks(doc, baseUrl, tomorrowKey, includeRelativeWord = "ngày mai")
+                for (u in tomLinks.take(2)) {
+                    val subHtml = runCatching { downloadHtmlFresh(u) }.getOrNull() ?: continue
+                    val tomShips = extractGenuineTomorrow(subHtml, baseHtml, todaySigs, todayKey, tomorrowKey)
+                    if (tomShips.isNotEmpty()) {
+                        appendUnique(combined, seen, tomShips)
+                        foundTomorrow = true
+                        break
+                    }
+                }
+            }
+
+            // Strategy 4: Query parameter probes (?date=, ?ngay=, ?day=)
             if (!foundTomorrow) {
                 val baseHttp = baseUrl.toHttpUrlOrNull()
                 if (baseHttp != null) {
                     val tomFull = ShipRepository.formatDateFull(tomorrowKey)
-                    val probes = listOf("date" to tomorrowKey, "ngay" to tomFull, "date" to tomFull)
+                    val tomDash = ShipRepository.formatDateDash(tomorrowKey)
+                    val probes = listOf(
+                        "date" to tomorrowKey,
+                        "ngay" to tomFull,
+                        "date" to tomFull,
+                        "ngay" to tomorrowKey,
+                        "day" to tomDash
+                    )
                     for ((k, v) in probes) {
                         val probeUrl = baseHttp.newBuilder().setQueryParameter(k, v).build().toString()
                         if (probeUrl == baseUrl) continue
@@ -196,15 +256,54 @@ object PilotcoRepository {
         if (candidateHtml.isBlank() || isSamePageText(baseHtml, candidateHtml)) return emptyList()
         if (!htmlConfirmsTargetDate(candidateHtml, tomorrowKey)) return emptyList()
 
-        val outcome = parsePilotcoDocument(candidateHtml, todayKey, tomorrowKey, includeTomorrow = true)
-        val tomShips = outcome.ships.filter { it.optString("dateKey") == tomorrowKey }
+        // Pass 1: Normal multi-day parse (respects explicit dates on every table; rejects 15/12 & 16/12!)
+        val outcome1 = parsePilotcoDocument(candidateHtml, todayKey, tomorrowKey, includeTomorrow = true, fallbackDefaultDate = todayKey)
+        var tomShips = outcome1.ships.filter { it.optString("dateKey") == tomorrowKey }
+
+        // Pass 2: Dedicated Tomorrow response where tables don't repeat 17/12 in every table -> use fallbackDefaultDate = tomorrowKey
+        if (tomShips.isEmpty()) {
+            val outcome2 = parsePilotcoDocument(candidateHtml, todayKey, tomorrowKey, includeTomorrow = true, fallbackDefaultDate = tomorrowKey)
+            tomShips = outcome2.ships.filter { it.optString("dateKey") == tomorrowKey }
+        }
         if (tomShips.isEmpty()) return emptyList()
 
         if (todaySigs.isEmpty()) return tomShips
         val candSigs = buildSignatures(tomShips)
         val overlap = candSigs.count { todaySigs.contains(it) }
         val ratio = overlap.toDouble() / candSigs.size.coerceAtLeast(1).toDouble()
-        return if (ratio < 0.78) tomShips else emptyList()
+        return if (ratio < 0.72) tomShips else emptyList()
+    }
+
+    /**
+     * Public entry point for MainActivity's on-demand WebView fallback (after 15:00 when HTTP returned 0 Tomorrow Pilotco ships).
+     * Strictly rejects yesterday (< todayKey) and echoes of Today's Pilotco ships!
+     */
+    fun parseTomorrowFromWebHtml(
+        html: String,
+        todayKey: String,
+        tomorrowKey: String,
+        todayPilotcoSigs: Set<String>,
+        allowFallbackToTomorrow: Boolean
+    ): List<JSONObject> {
+        if (html.isBlank()) return emptyList()
+        val outcome1 = parsePilotcoDocument(html, todayKey, tomorrowKey, includeTomorrow = true, fallbackDefaultDate = todayKey)
+        var tomShips = outcome1.ships.filter { it.optString("dateKey") == tomorrowKey }
+
+        if (tomShips.isEmpty() && allowFallbackToTomorrow) {
+            val outcome2 = parsePilotcoDocument(html, todayKey, tomorrowKey, includeTomorrow = true, fallbackDefaultDate = tomorrowKey)
+            tomShips = outcome2.ships.filter { it.optString("dateKey") == tomorrowKey }
+        }
+        if (tomShips.isEmpty()) return emptyList()
+
+        if (todayPilotcoSigs.isNotEmpty()) {
+            val candSigs = buildSignatures(tomShips)
+            val overlap = candSigs.count { todayPilotcoSigs.contains(it) }
+            val ratio = overlap.toDouble() / candSigs.size.coerceAtLeast(1).toDouble()
+            if (ratio >= 0.70) return emptyList()
+        }
+
+        lastSyncReport = "$lastSyncReport + WebMai(${tomShips.size})"
+        return tomShips
     }
 
     private fun downloadHtmlFresh(url: String): String {
@@ -287,7 +386,8 @@ object PilotcoRepository {
         html: String,
         todayKey: String,
         tomorrowKey: String,
-        includeTomorrow: Boolean
+        includeTomorrow: Boolean,
+        fallbackDefaultDate: String = todayKey
     ): ParseOutcome {
         val doc = Jsoup.parse(html)
         val contextWindow = buildContextDateWindow()
@@ -304,7 +404,9 @@ object PilotcoRepository {
 
         val anyVisibleTable = scannedTables.any { !it.inHiddenPane }
         val completedTodayTypes = HashSet<String>()
+        val completedTomorrowTypes = HashSet<String>()
         var seenPastDateTable = false
+        var inConfirmedTomorrowSection = false
         var lastConfirmedTableDate: String? = null
 
         for (st in scannedTables) {
@@ -312,42 +414,62 @@ object PilotcoRepository {
             val tableType = st.contextType ?: headerType
             val domRowDate = detectDominantRowDate(st.gridRows, contextWindow, tableType ?: "in")
 
-            // Direct date signal for this table (dominant row date > explicit tab/caption/banner > preceding heading)
-            val directSignal = domRowDate ?: st.explicitDate ?: st.inheritedRunningDate
+            // Direct table-own signal (domRowDate / caption / tab pane) takes strict precedence over inherited runningDate!
+            val strongOwnSignal = domRowDate ?: st.explicitDate
+            // If we already entered Tomorrow via strongOwnSignal on Table 4 (Tàu vào 17/12), do NOT let stale runningDate (16/12) drag Table 5/6 back!
+            val effectiveSignal = when {
+                strongOwnSignal != null -> strongOwnSignal
+                inConfirmedTomorrowSection && st.inheritedRunningDate == todayKey -> tomorrowKey
+                else -> st.inheritedRunningDate
+            }
             val typeTag = when (tableType) { "out" -> "Rời"; "move" -> "Dời"; "in" -> "Vào"; else -> "?" }
 
             // GATE 1: Hidden / inactive pane without confirmed allowed date -> DROP (only when visible tables exist!)
-            if (anyVisibleTable && st.inHiddenPane && (directSignal == null || !allowedDates.contains(directSignal))) {
+            if (anyVisibleTable && st.inHiddenPane && (effectiveSignal == null || !allowedDates.contains(effectiveSignal))) {
                 skippedSummary.add("ẩn:$typeTag")
                 continue
             }
 
             // GATE 2: Explicit past date (< todayKey, e.g. 15/12/2026) -> DROP ENTIRE TABLE!
-            if (directSignal != null && directSignal < todayKey) {
+            if (effectiveSignal != null && effectiveSignal < todayKey) {
                 seenPastDateTable = true
-                lastConfirmedTableDate = directSignal
-                skippedSummary.add("${ShipRepository.formatDateShort(directSignal)}:$typeTag")
+                inConfirmedTomorrowSection = false
+                lastConfirmedTableDate = effectiveSignal
+                skippedSummary.add("${ShipRepository.formatDateShort(effectiveSignal)}:$typeTag")
                 continue
             }
 
             // GATE 3: Explicit future date before 15:00 (or > tomorrow) -> DROP ENTIRE TABLE!
-            if (directSignal != null && !allowedDates.contains(directSignal)) {
-                lastConfirmedTableDate = directSignal
-                skippedSummary.add("${ShipRepository.formatDateShort(directSignal)}:$typeTag")
+            if (effectiveSignal != null && !allowedDates.contains(effectiveSignal)) {
+                inConfirmedTomorrowSection = false
+                lastConfirmedTableDate = effectiveSignal
+                skippedSummary.add("${ShipRepository.formatDateShort(effectiveSignal)}:$typeTag")
                 continue
             }
 
             // GATE 4: Unlabeled table appearing AFTER a past-date table -> stays dropped until new >= today date!
-            if (directSignal == null && seenPastDateTable) {
+            if (effectiveSignal == null && seenPastDateTable) {
                 skippedSummary.add("cũ:$typeTag")
                 continue
             }
 
-            // GATE 5: Duplicate movement-type table WITHOUT an explicit tomorrow date -> ALWAYS DROP!
-            // (Fixes v3.0.0 loophole where a stray "17/12" in sidebar disabled duplicate-cycle blocking!)
-            val isExplicitTomorrow = directSignal == tomorrowKey && includeTomorrow
-            if (!isExplicitTomorrow && tableType != null && completedTodayTypes.contains(tableType)) {
-                val hasDirectToday = (domRowDate == todayKey || st.explicitDate == todayKey)
+            // Determine whether this table belongs to Tomorrow (`17/12`)
+            val isTomorrowCandidate = includeTomorrow && (
+                effectiveSignal == tomorrowKey ||
+                    (effectiveSignal == null && inConfirmedTomorrowSection) ||
+                    (effectiveSignal == null && lastConfirmedTableDate == null && fallbackDefaultDate == tomorrowKey)
+                )
+
+            // GATE 5: Prevent duplicate movement-type cycles from leaking Yesterday into Today or Tomorrow!
+            if (isTomorrowCandidate) {
+                if (tableType != null && completedTomorrowTypes.contains(tableType) && strongOwnSignal != tomorrowKey) {
+                    seenPastDateTable = true
+                    inConfirmedTomorrowSection = false
+                    skippedSummary.add("lặpM:$typeTag")
+                    continue
+                }
+            } else if (tableType != null && completedTodayTypes.contains(tableType)) {
+                val hasDirectToday = (strongOwnSignal == todayKey)
                 if (!hasDirectToday) {
                     seenPastDateTable = true
                     skippedSummary.add("lặp:$typeTag")
@@ -355,11 +477,21 @@ object PilotcoRepository {
                 }
             }
 
-            // Determine final table date
-            val tableDate = directSignal ?: lastConfirmedTableDate ?: singleDayPageDate ?: todayKey
-            if (directSignal != null) {
-                lastConfirmedTableDate = directSignal
+            val tableDate = when {
+                effectiveSignal != null -> effectiveSignal
+                inConfirmedTomorrowSection && includeTomorrow -> tomorrowKey
+                lastConfirmedTableDate != null -> lastConfirmedTableDate
+                fallbackDefaultDate == tomorrowKey && includeTomorrow -> tomorrowKey
+                singleDayPageDate != null -> singleDayPageDate
+                else -> fallbackDefaultDate
+            }
+
+            if (effectiveSignal != null) {
+                lastConfirmedTableDate = effectiveSignal
                 seenPastDateTable = false
+                inConfirmedTomorrowSection = (effectiveSignal == tomorrowKey && includeTomorrow)
+            } else if (tableDate == tomorrowKey && includeTomorrow) {
+                inConfirmedTomorrowSection = true
             }
 
             if (tableDate < todayKey || !allowedDates.contains(tableDate)) {
@@ -368,6 +500,7 @@ object PilotcoRepository {
                 continue
             }
 
+            val completedForThisDate = if (tableDate == tomorrowKey) completedTomorrowTypes else completedTodayTypes
             val parsedFromTable = parseSinglePilotcoTable(
                 gridRows = st.gridRows,
                 initialType = tableType,
@@ -376,7 +509,7 @@ object PilotcoRepository {
                 allowedDates = allowedDates,
                 contextWindow = contextWindow,
                 rowWindow = rowWindow,
-                completedTodayTypes = completedTodayTypes
+                completedTodayTypes = completedForThisDate
             )
 
             var addedCount = 0
@@ -388,6 +521,8 @@ object PilotcoRepository {
                     addedCount++
                     if (dk == todayKey) {
                         completedTodayTypes.add(item.optString("type"))
+                    } else if (dk == tomorrowKey) {
+                        completedTomorrowTypes.add(item.optString("type"))
                     }
                 }
             }
@@ -502,8 +637,9 @@ object PilotcoRepository {
                             allowCompactDigits = false
                         )
                         if (isScheduleContext && ds.size == 1 && effectivePaneDate == null) {
-                            // If no schedule cue, only accept if it's a compact date heading (<= 60 chars) on a heading/strong/caption tag
-                            if (hasScheduleCue || (rawText.length <= 60 && (tag.startsWith("h") || tag == "strong" || tag == "b" || tag == "caption" || tag == "font"))) {
+                            val hasFullFourDigitYear = fullDateRegex.containsMatchIn(rawText) || isoDateRegex.containsMatchIn(rawText)
+                            // Accept if explicit schedule cue OR compact heading (<= 60 chars) containing a full 4-digit-year date (e.g. "17/12/2026" or "Thứ 5, 17/12/2026")!
+                            if (hasScheduleCue || (rawText.length <= 60 && hasFullFourDigitYear)) {
                                 runningDate = ds.first()
                             }
                         }
@@ -570,7 +706,7 @@ object PilotcoRepository {
                 detectMovementType(rowJoined)?.let { newType ->
                     if (newType != currentType) {
                         val prevType = currentType
-                        if (emittedInCurrentSection > 0 && prevType != null && currentDate == todayKey) {
+                        if (emittedInCurrentSection > 0 && prevType != null && currentDate == initialDate) {
                             completedInThisTable.add(prevType)
                         }
                         currentType = newType
@@ -616,7 +752,7 @@ object PilotcoRepository {
                 }
                 if (hdrType != null) {
                     val prevType = currentType
-                    if (emittedInCurrentSection > 0 && prevType != null && currentDate == todayKey) {
+                    if (emittedInCurrentSection > 0 && prevType != null && currentDate == initialDate) {
                         completedInThisTable.add(prevType)
                     }
                     // Repeated header of an ALREADY completed Today movement type without an explicit new allowed date -> SKIP!
@@ -700,7 +836,7 @@ object PilotcoRepository {
 
             // Mid-table STT (`N.`) reset protection: if numbering jumps back to 1 after >= 2 ships in same section
             val rowStt = rawCells[0].trim().removeSuffix(".").toIntOrNull()
-            if (rowStt != null && rowStt == 1 && lastSttNum >= 2 && currentDate == todayKey) {
+            if (rowStt != null && rowStt == 1 && lastSttNum >= 2 && currentDate == initialDate) {
                 currentDate = yesterdayKey
                 skipSection = true
                 continue
