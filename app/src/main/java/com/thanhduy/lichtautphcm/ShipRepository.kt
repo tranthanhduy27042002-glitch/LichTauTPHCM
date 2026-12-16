@@ -56,7 +56,8 @@ object ShipRepository {
     private val bareDayRegex = Regex("""^(\d{1,2})$""")
     private val pureSlashDateRegex = Regex("""^\d{1,2}/\d{1,2}$""")
     private val pureDashDateRegex = Regex("""^\d{1,2}-\d{1,2}$""")
-    private val updateClauseRegex = Regex("""(?i)\(?\s*(?:cập\s*nhật|cap\s*nhat|updated?|ngày\s*lập|ngày\s*đăng)[^)]*\)?""")
+    private val pureDotDateRegex = Regex("""^\d{1,2}\.\d{1,2}$""")
+    private val updateClauseRegex = Regex("""(?i)(?:\(\s*(?:cập\s*nhật|cap\s*nhat|updated?|ngày\s*lập|ngày\s*đăng)[^)]*\)|(?:[-|;,]\s*)?(?:cập\s*nhật|cap\s*nhat|updated?|ngày\s*lập|ngày\s*đăng)\s*[^-|;\n]{0,40})""")
     private val pureTimeOnlyRegex = Regex("""^\s*([01]?\d|2[0-3])[:hH]([0-5]\d)(?:\s*[-–→/]\s*([01]?\d|2[0-3])[:hH]([0-5]\d))?\s*$""")
     private val pureNumberRegex = Regex("""^\s*[\d.,:/\-–\s]+\s*$""")
     private val timeRegex = Regex("""(?<!\d)([01]?\d|2[0-3])[:hH]([0-5]\d)(?!\d)""")
@@ -604,8 +605,12 @@ object ShipRepository {
         val fullSlash = formatDateFull(targetDateKey)
         val fullDash = formatDateDash(targetDateKey)
         val shortSlash = formatDateShort(targetDateKey)
+        val parts = targetDateKey.split("-")
+        val dayNum = parts.getOrElse(2) { "" }.toIntOrNull()
+        val monNum = parts.getOrElse(1) { "" }.toIntOrNull()
+        val vnShort = if (dayNum != null && monNum != null) "$dayNum tháng $monNum" else ""
 
-        // Check date inputs / selected options first (highest confidence)
+        // 1. Check date inputs / selected options first (highest confidence)
         for (inp in doc.select("input[value], option[selected]")) {
             val v = if (inp.tagName().equals("option", ignoreCase = true)) {
                 inp.text() + " " + inp.attr("value")
@@ -616,15 +621,31 @@ object ShipRepository {
                 return true
             }
         }
-        // Check schedule headings
-        for (h in doc.select("h1, h2, h3, h4, .title, .page-title, .active, caption, strong")) {
+        // 2. Check schedule headings / captions / active tabs
+        for (h in doc.select("h1, h2, h3, h4, h5, .title, .page-title, .active, caption, strong, b, button, a")) {
             val t = h.text().trim()
-            if (t.length <= 200 && (t.contains(fullSlash) || t.contains(fullDash) || t.contains(targetDateKey))) {
+            if (t.length > 220) continue
+            val low = t.lowercase(viLocale)
+            if (t.contains(fullSlash) || t.contains(fullDash) || t.contains(targetDateKey)) {
                 return true
             }
-            if (t.length <= 120 && t.lowercase(viLocale).contains("kế hoạch") && t.contains(shortSlash)) {
+            if (vnShort.isNotEmpty() && low.contains(vnShort)) {
                 return true
             }
+            if (t.length <= 120 && (low.contains("kế hoạch") || low.contains("điều động") || low.contains("ngày")) && t.contains(shortSlash)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun isEffectivelySameHtml(baseHtml: String, candidateHtml: String): Boolean {
+        if (baseHtml == candidateHtml) return true
+        val lenDiff = abs(baseHtml.length - candidateHtml.length)
+        if (baseHtml.length > 500 && lenDiff <= 40) {
+            val bText = Jsoup.parse(baseHtml).text()
+            val cText = Jsoup.parse(candidateHtml).text()
+            if (bText == cText) return true
         }
         return false
     }
@@ -633,13 +654,16 @@ object ShipRepository {
         candidateHtml: String,
         candidates: List<JSONObject>,
         todaySigs: Set<String>,
-        tomorrowKey: String
+        tomorrowKey: String,
+        requireExplicitDateConfirm: Boolean = false
     ): Boolean {
         if (candidates.isEmpty()) return false
         val explicitTom = candidates.filter { it.optString("dateKey") == tomorrowKey }
         if (explicitTom.isEmpty()) return false
 
-        if (todaySigs.isEmpty()) return htmlConfirmsDate(candidateHtml, tomorrowKey)
+        val confirmsDate = htmlConfirmsDate(candidateHtml, tomorrowKey)
+        if (requireExplicitDateConfirm && !confirmsDate) return false
+        if (todaySigs.isEmpty()) return confirmsDate
 
         val candSigs = buildShipSignatures(explicitTom)
         var overlap = 0
@@ -648,9 +672,8 @@ object ShipRepository {
         }
         val overlapRatio = overlap.toDouble() / candSigs.size.coerceAtLeast(1).toDouble()
 
-        // Never accept an identical echo of today's exact list; accept if list changed OR confirmed tomorrow date with non-identical list
         if (overlapRatio >= 0.92 && candSigs.size == todaySigs.size) return false
-        return overlapRatio < 0.78 || (htmlConfirmsDate(candidateHtml, tomorrowKey) && overlapRatio < 0.92)
+        return overlapRatio < 0.75 || (confirmsDate && overlapRatio < 0.92)
     }
 
     private fun formatDateMatchingSample(sampleValue: String, targetDateKey: String): String {
@@ -1022,6 +1045,61 @@ object ShipRepository {
         return results
     }
 
+    private fun parseTomorrowCandidate(
+        candidateHtml: String,
+        baseHtml: String,
+        sourceName: String,
+        todaySigs: Set<String>,
+        tomorrowKey: String
+    ): List<JSONObject> {
+        if (candidateHtml.isBlank() || isEffectivelySameHtml(baseHtml, candidateHtml)) return emptyList()
+        val isPilotco = sourceName == "Hoa tiêu Miền Nam"
+
+        // For Hoa tiêu, REQUIRE explicit 17/12 confirmation in the returned HTML so 16/12+15/12 can NEVER pose as 17/12!
+        if (isPilotco && !htmlConfirmsDate(candidateHtml, tomorrowKey)) {
+            return emptyList()
+        }
+
+        // Pass A: Parse with full multi-day context (preferDefaultDate = false) so any 15/12 or 16/12 tables stay excluded!
+        val contextParsed = parseHtmlTables(candidateHtml, sourceName, defaultDateKey = tomorrowKey, preferDefaultDate = false)
+            .filter { it.optString("dateKey") == tomorrowKey }
+        if (contextParsed.isNotEmpty() && isGenuineTomorrowResult(
+                candidateHtml,
+                contextParsed,
+                todaySigs,
+                tomorrowKey,
+                requireExplicitDateConfirm = isPilotco
+            )
+        ) {
+            return contextParsed
+        }
+
+        // Pass B: For single-day pages (like Cảng vụ POST result) where rows lack explicit date column, use preferDefaultDate = true
+        if (!isPilotco || htmlConfirmsDate(candidateHtml, tomorrowKey)) {
+            val todayKey = getVnDateKey(0)
+            val yestKey = getVnDateKey(-1)
+            val hasOldDateSections = isPilotco && (
+                candidateHtml.contains(formatDateFull(yestKey)) || candidateHtml.contains(formatDateFull(todayKey))
+                )
+            // If a Pilotco response STILL contains both yesterday & today sections, do NOT force-tag everything as tomorrow!
+            if (!hasOldDateSections) {
+                val forcedParsed = parseHtmlTables(candidateHtml, sourceName, defaultDateKey = tomorrowKey, preferDefaultDate = true)
+                    .filter { it.optString("dateKey") == tomorrowKey }
+                if (isGenuineTomorrowResult(
+                        candidateHtml,
+                        forcedParsed,
+                        todaySigs,
+                        tomorrowKey,
+                        requireExplicitDateConfirm = isPilotco
+                    )
+                ) {
+                    return forcedParsed
+                }
+            }
+        }
+        return emptyList()
+    }
+
     private fun tryFetchTomorrowFromPage(
         baseHtml: String,
         baseUrl: String,
@@ -1036,12 +1114,10 @@ object ShipRepository {
         val tomFull = formatDateFull(tomorrowKey)
         val tomDash = formatDateDash(tomorrowKey)
 
-        // Strategy 1: HTML <form> candidates (clean ASP.NET POST, UpdatePanel AJAX, ClientState, __doPostBack)
+        // Strategy 1: HTML <form> candidates
         for (formHtml in submitFormCandidatesForDate(doc, baseUrl, tomorrowKey, todayKey)) {
-            val parsed = parseHtmlTables(formHtml, sourceName, defaultDateKey = tomorrowKey, preferDefaultDate = true)
-            if (isGenuineTomorrowResult(formHtml, parsed, todaySigs, tomorrowKey)) {
-                return parsed.filter { it.optString("dateKey") == tomorrowKey }
-            }
+            val valid = parseTomorrowCandidate(formHtml, baseHtml, sourceName, todaySigs, tomorrowKey)
+            if (valid.isNotEmpty()) return valid
         }
 
         // Strategy 2: Check iframes inside page
@@ -1052,10 +1128,8 @@ object ShipRepository {
                 if (sourceName == "Cảng vụ TP.HCM") lastCangVuActiveUrl = src
                 val ifDoc = Jsoup.parse(ifHtml, src)
                 for (formHtml in submitFormCandidatesForDate(ifDoc, src, tomorrowKey, todayKey)) {
-                    val parsed = parseHtmlTables(formHtml, sourceName, defaultDateKey = tomorrowKey, preferDefaultDate = true)
-                    if (isGenuineTomorrowResult(formHtml, parsed, todaySigs, tomorrowKey)) {
-                        return parsed.filter { it.optString("dateKey") == tomorrowKey }
-                    }
+                    val valid = parseTomorrowCandidate(formHtml, ifHtml, sourceName, todaySigs, tomorrowKey)
+                    if (valid.isNotEmpty()) return valid
                 }
             }
         }
@@ -1072,10 +1146,8 @@ object ShipRepository {
             val url = a.absUrl("href").ifBlank { resolveUrl(baseUrl, a.attr("href")) }
             if (url.startsWith("http") && url != baseUrl) {
                 val subHtml = runCatching { downloadHtml(url) }.getOrNull() ?: continue
-                val parsed = parseHtmlTables(subHtml, sourceName, defaultDateKey = tomorrowKey, preferDefaultDate = true)
-                if (isGenuineTomorrowResult(subHtml, parsed, todaySigs, tomorrowKey)) {
-                    return parsed.filter { it.optString("dateKey") == tomorrowKey }
-                }
+                val valid = parseTomorrowCandidate(subHtml, baseHtml, sourceName, todaySigs, tomorrowKey)
+                if (valid.isNotEmpty()) return valid
             }
         }
 
@@ -1092,10 +1164,8 @@ object ShipRepository {
                 val probeUrl = baseHttp.newBuilder().setQueryParameter(paramKey, paramVal).build().toString()
                 if (probeUrl == baseUrl) continue
                 val subHtml = runCatching { downloadHtml(probeUrl) }.getOrNull() ?: continue
-                val parsed = parseHtmlTables(subHtml, sourceName, defaultDateKey = tomorrowKey, preferDefaultDate = true)
-                if (isGenuineTomorrowResult(subHtml, parsed, todaySigs, tomorrowKey)) {
-                    return parsed.filter { it.optString("dateKey") == tomorrowKey }
-                }
+                val valid = parseTomorrowCandidate(subHtml, baseHtml, sourceName, todaySigs, tomorrowKey)
+                if (valid.isNotEmpty()) return valid
             }
         }
 
@@ -1776,6 +1846,58 @@ object ShipRepository {
         return runCatching { getDirectTableRows(table).size >= 2 }.getOrDefault(false)
     }
 
+    private fun isHiddenOrInactivePane(el: Element): Boolean {
+        val style = el.attr("style").lowercase(Locale.US).replace(" ", "")
+        if (style.contains("display:none") || style.contains("visibility:hidden") || el.hasAttr("hidden")) {
+            return true
+        }
+        val cls = " ${el.className().lowercase(Locale.US)} "
+        val role = el.attr("role").lowercase(Locale.US)
+        val isPane = cls.contains(" tab-pane ") || cls.contains(" tab-panel ") || role == "tabpanel"
+        if (isPane && !cls.contains(" active ") && !cls.contains(" show ") && !cls.contains(" in ") && !cls.contains(" current ")) {
+            return true
+        }
+        return false
+    }
+
+    private fun isTableInsideHiddenInactivePane(table: Element): Boolean {
+        var cur: Element? = table.parent()
+        var depth = 0
+        while (cur != null && depth < 8) {
+            val curEl = cur
+            if (curEl.tagName().equals("body", ignoreCase = true)) break
+            if (isHiddenOrInactivePane(curEl)) return true
+            cur = curEl.parent()
+            depth++
+        }
+        return false
+    }
+
+    private fun findPaneContainerForTriggers(tabList: Element, triggerCount: Int): Element? {
+        var anchor: Element? = tabList
+        for (up in 0 until 3) {
+            val curAnchor = anchor ?: break
+            var sib = curAnchor.nextElementSibling()
+            var step = 0
+            while (sib != null && step < 4) {
+                val curSib = sib
+                val cls = curSib.className().lowercase(Locale.US)
+                val childPanes = curSib.children().filter { ch ->
+                    val t = ch.tagName().lowercase(Locale.US)
+                    (t == "div" || t == "section" || t == "article") &&
+                        (ch.selectFirst("table") != null || ch.className().lowercase(Locale.US).contains("tab"))
+                }
+                if (cls.contains("tab-content") || cls.contains("tab-panel") || childPanes.size == triggerCount) {
+                    return curSib
+                }
+                sib = curSib.nextElementSibling()
+                step++
+            }
+            anchor = curAnchor.parent()
+        }
+        return null
+    }
+
     private fun buildTabPaneDateMap(doc: Document, contextWindow: Set<String>): IdentityHashMap<Element, String> {
         val map = IdentityHashMap<Element, String>()
 
@@ -1804,53 +1926,36 @@ object ShipRepository {
             }
         }
 
-        // 2. Ordinal index-matched tab lists -> tab content panes (broad selector covering Bootstrap, jQuery, custom tabs)
-        val tabLists = doc.select(
-            "ul.nav-tabs, ul.nav-pills, ul.nav, div.nav-tabs, div.nav-pills, [role=tablist], " +
-                ".tabs, .tab-nav, .tab-header, .tab-buttons, .day-tabs, .nav-day"
-        )
-        for (tabList in tabLists) {
-            val triggers = tabList.children().filter { ch ->
-                val tag = ch.tagName().lowercase(Locale.US)
-                tag == "li" || tag == "a" || tag == "button" || tag == "div" ||
-                    ch.attr("role").equals("tab", ignoreCase = true)
+        // 2. Generic structural tab-list detector (NO CSS class dependency!)
+        //    Any container holding 2..10 direct child triggers where >= 2 carry distinct single dates!
+        val body = doc.body() ?: return map
+        for (container in body.select("ul, ol, div, nav, section")) {
+            if (container.selectFirst("table") != null) continue
+            val children = container.children()
+            if (children.size !in 2..10) continue
+            val validTriggers = children.all { ch ->
+                val t = ch.tagName().lowercase(Locale.US)
+                (t == "li" || t == "a" || t == "button" || t == "div" || t == "span") && ch.text().trim().length <= 80
             }
-            if (triggers.size < 2) continue
-            val triggerDates = triggers.map { tr ->
-                val ds = extractAllDistinctDates(tr.text(), contextWindow)
+            if (!validTriggers) continue
+
+            val triggerDates = children.map { ch ->
+                val ds = extractAllDistinctDates(ch.text(), contextWindow)
                 if (ds.size == 1) ds.first() else null
             }
             val distinctDates = triggerDates.filterNotNull().toSet()
             if (distinctDates.size < 2) continue
 
-            var paneContainer: Element? = null
-            var sib = tabList.nextElementSibling()
-            var step = 0
-            while (sib != null && step < 4) {
-                val curSib = sib
-                val cls = curSib.className().lowercase(Locale.US)
-                val childPanes = curSib.children().filter { ch ->
-                    val t = ch.tagName().lowercase(Locale.US)
-                    t == "div" || t == "section" || t == "article"
-                }
-                if (cls.contains("tab-content") || cls.contains("tab-panel") || childPanes.size == triggers.size) {
-                    paneContainer = curSib
-                    break
-                }
-                sib = curSib.nextElementSibling()
-                step++
+            val paneContainer = findPaneContainerForTriggers(container, children.size) ?: continue
+            val panes = paneContainer.children().filter { ch ->
+                val t = ch.tagName().lowercase(Locale.US)
+                t == "div" || t == "section" || t == "article"
             }
-            if (paneContainer != null) {
-                val panes = paneContainer.children().filter { ch ->
-                    val t = ch.tagName().lowercase(Locale.US)
-                    t == "div" || t == "section" || t == "article"
-                }
-                val count = minOf(panes.size, triggerDates.size)
-                for (k in 0 until count) {
-                    val dk = triggerDates[k]
-                    if (dk != null && !map.containsKey(panes[k])) {
-                        map[panes[k]] = dk
-                    }
+            val count = minOf(panes.size, triggerDates.size)
+            for (k in 0 until count) {
+                val dk = triggerDates[k]
+                if (dk != null && !map.containsKey(panes[k])) {
+                    map[panes[k]] = dk
                 }
             }
         }
@@ -1859,18 +1964,17 @@ object ShipRepository {
     }
 
     /**
-     * Resolves the exact schedule date of every data table in document order:
-     * - Respects ID-linked, aria-labelledby, and ordinal tab panes
-     * - Propagates runningDate across consecutive sibling tables (Tàu vào -> Tàu rời -> Tàu dời)
-     *   whenever ANY table resolves a date from caption, ancestor header, or table banner row!
-     * - Does NOT ignore <article><header>, <button> accordions, or headings inside outer layout tables.
+     * Resolves ONLY direct / explicit date signals for each table (caption, dated tab pane,
+     * ancestor header/data-date, table banner row, OR a NEW date heading appearing AFTER the previous table).
+     * Does NOT store stale inherited dates from earlier tables so that `lastTableEffectiveDate`
+     * (including dominant row dates from Tàu vào 15/12 -> Tàu rời 15/12 -> Tàu dời 15/12) is NEVER shadowed!
      */
     private fun resolveTableContextDates(doc: Document, contextWindow: Set<String>): IdentityHashMap<Element, String> {
         val result = IdentityHashMap<Element, String>()
         val paneDateMap = buildTabPaneDateMap(doc, contextWindow)
         val body = doc.body() ?: return result
 
-        var runningDate: String? = null
+        var pendingHeadingDate: String? = null
         val allElements = body.select("*")
 
         for (el in allElements) {
@@ -1881,25 +1985,23 @@ object ShipRepository {
                 val rows = runCatching { getDirectTableRows(el) }.getOrDefault(emptyList())
                 if (rows.size < 2) continue
 
-                var resolved: String? = null
-                var insideDatedTabPane = false
+                var directDate: String? = null
 
                 // 1. Explicit table caption date
                 el.selectFirst("caption")?.text()?.let { cap ->
                     val ds = extractAllDistinctDates(cap, contextWindow)
-                    if (ds.size == 1) resolved = ds.first()
+                    if (ds.size == 1) directDate = ds.first()
                 }
 
-                // 2. Nearest ancestor in dated tab-pane map
-                if (resolved == null) {
+                // 2. Nearest ancestor in dated tab-pane map (strongest container signal!)
+                if (directDate == null) {
                     var anc: Element? = el.parent()
                     var d = 0
                     while (anc != null && d < 8) {
                         val curAnc = anc
                         val paneD = paneDateMap[curAnc]
                         if (paneD != null) {
-                            resolved = paneD
-                            insideDatedTabPane = true
+                            directDate = paneD
                             break
                         }
                         anc = curAnc.parent()
@@ -1907,8 +2009,8 @@ object ShipRepository {
                     }
                 }
 
-                // 3. Nearest ancestor attribute, ownText, or direct section header (.panel-heading / .card-header / header / h1..h5)
-                if (resolved == null) {
+                // 3. Nearest ancestor attribute, ownText, or direct section header
+                if (directDate == null) {
                     var anc: Element? = el.parent()
                     var d = 0
                     while (anc != null && d < 5) {
@@ -1918,7 +2020,7 @@ object ShipRepository {
                         if (dataDate.isNotBlank()) {
                             val ds = extractAllDistinctDates(dataDate, contextWindow)
                             if (ds.size == 1) {
-                                resolved = ds.first()
+                                directDate = ds.first()
                                 break
                             }
                         }
@@ -1926,7 +2028,7 @@ object ShipRepository {
                         if (own.length in 5..200) {
                             val ds = extractAllDistinctDates(own, contextWindow)
                             if (ds.size == 1) {
-                                resolved = ds.first()
+                                directDate = ds.first()
                                 break
                             }
                         }
@@ -1934,7 +2036,7 @@ object ShipRepository {
                         if (headerEl != null && headerEl.selectFirst("table") == null) {
                             val ds = extractAllDistinctDates(headerEl.text(), contextWindow)
                             if (ds.size == 1) {
-                                resolved = ds.first()
+                                directDate = ds.first()
                                 break
                             }
                         }
@@ -1944,38 +2046,31 @@ object ShipRepository {
                 }
 
                 // 4. Table's own banner / first header row date
-                var bannerDate: String? = null
                 for (rIdx in 0 until minOf(2, rows.size)) {
                     val rTxt = rows[rIdx].text().trim()
                     if (rTxt.length in 5..220) {
                         val ds = extractAllDistinctDates(rTxt, contextWindow)
                         if (ds.size == 1) {
-                            bannerDate = ds.first()
+                            directDate = ds.first()
                             break
                         }
                     }
                 }
-                if (bannerDate != null) {
-                    resolved = bannerDate
-                }
 
-                // Propagate explicit table date to runningDate so sibling Tàu rời / Tàu dời tables inherit it!
-                if (resolved != null && !insideDatedTabPane) {
-                    runningDate = resolved
+                // 5. Consume NEW date heading that appeared specifically between the previous table and this table!
+                if (directDate == null && pendingHeadingDate != null) {
+                    directDate = pendingHeadingDate
                 }
+                // Consume pendingHeadingDate so subsequent sibling tables only inherit via lastTableEffectiveDate!
+                pendingHeadingDate = null
 
-                // 5. Fallback to document-order runningDate
-                if (resolved == null && runningDate != null) {
-                    resolved = runningDate
-                }
-
-                if (resolved != null) {
-                    result[el] = resolved
+                if (directDate != null) {
+                    result[el] = directDate
                 }
                 continue
             }
 
-            // Skip elements containing a table, or inside a LEAF ship data table (allow headings inside outer layout tables!)
+            // Skip elements containing a table, or inside a leaf ship data table
             if (el.selectFirst("table") != null) continue
             var insideLeafTable = false
             var p: Element? = el.parent()
@@ -1989,7 +2084,7 @@ object ShipRepository {
             }
             if (insideLeafTable) continue
 
-            // Skip elements inside an already-dated tab pane so hidden tab panes don't leak into outer runningDate
+            // Skip elements inside an already-dated tab pane so hidden panes don't leak into outer headings
             var inDatedPane = false
             var pa: Element? = el.parent()
             var pd = 0
@@ -2004,7 +2099,6 @@ object ShipRepository {
             }
             if (inDatedPane) continue
 
-            // Check if this element is a clean single-date section heading/banner (including <button> accordions!)
             val txt = el.text().trim()
             if (txt.length !in 4..220) continue
             val isHeadingTag = tag == "h1" || tag == "h2" || tag == "h3" || tag == "h4" || tag == "h5" || tag == "h6" ||
@@ -2022,7 +2116,7 @@ object ShipRepository {
                     low.contains("điều động") || low.contains("tàu") || low.contains("date") ||
                     txt.length <= 28
                 if (looksLikeScheduleHeading) {
-                    runningDate = dates.first()
+                    pendingHeadingDate = dates.first()
                 }
             }
         }
@@ -2551,8 +2645,27 @@ object ShipRepository {
             findPageDefaultDate(doc, contextWindow) ?: defaultDateKey
         }
 
+        val isPilotcoSource = sourceName == "Hoa tiêu Miền Nam"
+        val yesterdayKey = getVnDateKey(-1)
+        val tomorrowKey = getVnDateKey(1)
+        val pageBodyText = doc.body()?.text().orEmpty()
+        val pageMentionsYesterday = isPilotcoSource && (
+            pageBodyText.contains(formatDateFull(yesterdayKey)) ||
+                pageBodyText.contains(formatDateDash(yesterdayKey)) ||
+                pageBodyText.contains(formatDateShort(yesterdayKey)) ||
+                pageBodyText.contains(yesterdayKey)
+            )
+        val pageMentionsTomorrow = isPilotcoSource && (
+            pageBodyText.contains(formatDateFull(tomorrowKey)) ||
+                pageBodyText.contains(formatDateDash(tomorrowKey)) ||
+                pageBodyText.contains(formatDateShort(tomorrowKey)) ||
+                pageBodyText.contains(tomorrowKey)
+            )
+
         // Carries resolved date across sibling tables in document order (e.g., Tàu vào 15/12 -> Tàu rời 15/12 -> Tàu dời 15/12!)
         var lastTableEffectiveDate: String? = null
+        val emittedTodayTypesOnPilotco = HashSet<String>()
+        var inTrailingYesterdayCycle = false
 
         for (table in doc.select("table")) {
             val rawRows = runCatching { getDirectTableRows(table) }.getOrDefault(emptyList())
@@ -2575,16 +2688,49 @@ object ShipRepository {
                 detectDominantRowDateInTable(gridRows, contextWindow, tableContextType ?: "in")
             }
 
+            val resolvedTableSignal = dominantRowDate ?: explicitContextDate
+
+            // Guard A: Hidden/inactive tab pane with NO confirmed >= todayKey date -> NEVER leak into Today!
+            if (!preferDefaultDate && isTableInsideHiddenInactivePane(table)) {
+                if (resolvedTableSignal == null || resolvedTableSignal < todayKey) {
+                    continue
+                }
+            }
+
+            // Guard B (Pilotco duplicate-cycle blocker): When page displays both Today (16/12) and Yesterday (15/12),
+            // if a second cycle of (Tàu vào / Tàu rời / Tàu dời) begins without an explicit >= todayKey date, skip entire cycle!
+            if (!preferDefaultDate && isPilotcoSource && pageMentionsYesterday) {
+                if (resolvedTableSignal != null && resolvedTableSignal >= todayKey) {
+                    inTrailingYesterdayCycle = false
+                } else if (resolvedTableSignal != null && resolvedTableSignal < todayKey) {
+                    inTrailingYesterdayCycle = true
+                    lastTableEffectiveDate = resolvedTableSignal
+                    continue
+                } else {
+                    val tType = tableContextType
+                    val cycleRestarted = tType != null && emittedTodayTypesOnPilotco.contains(tType) &&
+                        emittedTodayTypesOnPilotco.size >= 2 && !pageMentionsTomorrow
+                    if (inTrailingYesterdayCycle || cycleRestarted) {
+                        inTrailingYesterdayCycle = true
+                        lastTableEffectiveDate = yesterdayKey
+                        continue
+                    }
+                }
+            }
+
             var currentDate = if (preferDefaultDate) {
                 defaultDateKey
             } else {
-                dominantRowDate ?: explicitContextDate ?: lastTableEffectiveDate ?: pageDate
+                resolvedTableSignal ?: lastTableEffectiveDate ?: pageDate
             }
 
-            // Update cross-table running date whenever this table had an explicit heading/tab OR dominant row date!
-            val resolvedTableSignal = dominantRowDate ?: explicitContextDate
             if (!preferDefaultDate && resolvedTableSignal != null) {
                 lastTableEffectiveDate = resolvedTableSignal
+            }
+
+            // Fast skip: if entire table is clearly dated before Today and has no future row overrides, skip immediately!
+            if (!preferDefaultDate && currentDate < todayKey && (dominantRowDate == null || dominantRowDate < todayKey)) {
+                continue
             }
             var headers = listOf<String>()
             var lastRowWasHeader = false
@@ -2824,6 +2970,9 @@ object ShipRepository {
                 if (seen.add(buildDedupKey(item))) {
                     result.add(item)
                     lastShipInTable = item
+                    if (isPilotcoSource && finalDateKey == todayKey) {
+                        emittedTodayTypesOnPilotco.add(finalType)
+                    }
                 }
             }
         }
@@ -2902,14 +3051,15 @@ object ShipRepository {
             val hasFourDigitTime = fourDigitTimeRegex.containsMatchIn(trimmed)
             val hasAnyTime = hasColonTime || hasFourDigitTime
             val hasSlashDate = shortSlashDateRegex.containsMatchIn(trimmed)
-            if (pureSlashDateRegex.matches(trimmed) || pureDashDateRegex.matches(trimmed) ||
+            val isPureDashOrDot = pureDashDateRegex.matches(trimmed) || pureDotDateRegex.matches(trimmed)
+            if (pureSlashDateRegex.matches(trimmed) || isPureDashOrDot ||
                 hasSlashDate || hasAnyTime || trimmed.lowercase(viLocale).contains("ngày")
             ) {
                 val found = extractDateKey(
                     trimmed,
                     validWindow,
                     allowShortDate = true,
-                    allowDashOrDotShort = hasAnyTime || pureDashDateRegex.matches(trimmed)
+                    allowDashOrDotShort = hasAnyTime || isPureDashOrDot
                 )
                 if (found != null) return found
             }

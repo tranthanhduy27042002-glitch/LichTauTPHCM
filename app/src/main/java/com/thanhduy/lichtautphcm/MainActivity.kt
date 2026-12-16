@@ -62,7 +62,7 @@ class MainActivity : AppCompatActivity() {
 
     private companion object {
         const val PREFS = "lich_tau_prefs"
-        const val K_CACHE = "ship_cache_v15"
+        const val K_CACHE = "ship_cache_v16"
         const val K_TIME_HIST = "ship_time_hist_v1"
         const val K_LAST_OTA_CHECK = "last_ota_check_ms"
         const val K_REPO = "ota_repo_v1"
@@ -776,7 +776,7 @@ class MainActivity : AppCompatActivity() {
         val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         // Clean up any legacy cache keys so old yesterday Hoa tiêu data is completely wiped
         val ed = prefs.edit()
-        for (v in 1..14) ed.remove("ship_cache_v$v")
+        for (v in 1..15) ed.remove("ship_cache_v$v")
         ed.apply()
 
         val raw = prefs.getString(K_CACHE, null)
@@ -799,7 +799,7 @@ class MainActivity : AppCompatActivity() {
         return true
     }
 
-    private fun purgeYesterdayFromState() {
+    private fun purgeYesterdayFromState(persistToDisk: Boolean = true) {
         val todayKey = currentTodayKey
         val tomorrowKey = ShipRepository.getVnDateKey(1)
         val allowPilotcoTom = ShipRepository.getVnHour() >= ParserConfig.current.dualSourceTomorrowHour
@@ -814,6 +814,28 @@ class MainActivity : AppCompatActivity() {
             }
         }
         stateJson.put("ships", kept)
+        if (persistToDisk) {
+            val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val histRaw = prefs.getString(K_TIME_HIST, null)
+            val cleanedHist = JSONObject()
+            if (!histRaw.isNullOrBlank()) {
+                runCatching {
+                    val oldH = JSONObject(histRaw)
+                    val allowedPrefixes = listOf("$todayKey|", "$tomorrowKey|")
+                    val ks = oldH.keys()
+                    while (ks.hasNext()) {
+                        val k = ks.next()
+                        if (allowedPrefixes.any { k.startsWith(it) }) {
+                            cleanedHist.put(k, oldH.optJSONObject(k))
+                        }
+                    }
+                }
+            }
+            prefs.edit()
+                .putString(K_CACHE, stateJson.toString())
+                .putString(K_TIME_HIST, cleanedHist.toString())
+                .apply()
+        }
         rebuildShipListFromState()
     }
 
@@ -995,11 +1017,10 @@ class MainActivity : AppCompatActivity() {
         val ships = data.optJSONArray("ships")
         if (ships != null && ships.length() > 0) {
             stateJson = data
-            purgeYesterdayFromState()
-            getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(K_CACHE, stateJson.toString()).apply()
+            purgeYesterdayFromState(persistToDisk = true)
         } else {
             stateJson.put("updatedAt", data.optString("updatedAt", ShipRepository.nowVnTime()))
-            purgeYesterdayFromState()
+            purgeYesterdayFromState(persistToDisk = true)
         }
         renderShips()
     }
