@@ -1,8 +1,6 @@
 package com.thanhduy.lichtautphcm
 
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import okhttp3.ConnectionPool
 import okhttp3.Cookie
 import okhttp3.CookieJar
@@ -38,7 +36,6 @@ object ShipRepository {
 
     val URL_CANGVU: String get() = ParserConfig.current.urlCangVu
     val URL_CANGVU_PLAN: String get() = ParserConfig.current.urlCangVuPlan
-    val URL_PILOTCO: String get() = ParserConfig.current.urlPilotco
 
     @Volatile
     var lastCangVuActiveUrl: String = ""
@@ -361,21 +358,6 @@ object ShipRepository {
         return false
     }
 
-    private fun cleanDisplayNameForMerge(cvName: String, htName: String): String {
-        val cvNoCs = trailingCallsignRegex.replace(cvName, "").trim()
-        val htNoCs = trailingCallsignRegex.replace(htName, "").trim()
-        val a = if (cvNoCs.length >= 3) cvNoCs else cvName
-        val b = if (htNoCs.length >= 3) htNoCs else htName
-        // Prefer the version with Vietnamese accents if same base, else longer clean name
-        val aHasDiac = vnDiacriticCharRegex.containsMatchIn(a)
-        val bHasDiac = vnDiacriticCharRegex.containsMatchIn(b)
-        return when {
-            aHasDiac && !bHasDiac && canonicalShipKey(a) == canonicalShipKey(b) -> a
-            bHasDiac && !aHasDiac && canonicalShipKey(a) == canonicalShipKey(b) -> b
-            b.length >= a.length -> b
-            else -> a
-        }
-    }
 
     fun normalizeNameForSort(rawName: String): String {
         return stripVietnameseDiacritics(cleanShipName(rawName)).trim()
@@ -438,210 +420,42 @@ object ShipRepository {
         return set
     }
 
-    suspend fun fetchAllConcurrent(): JSONObject = coroutineScope {
+    suspend fun fetchAllConcurrent(): JSONObject {
         val todayKey = getVnDateKey(0)
         val tomorrowKey = getVnDateKey(1)
         val allowedDates = setOf(todayKey, tomorrowKey)
-        val dualTomorrow = getVnHour() >= ParserConfig.current.dualSourceTomorrowHour
-
-        val pilotcoDeferred = async(Dispatchers.IO) {
-            runCatching { PilotcoRepository.fetchSchedules(todayKey, tomorrowKey, includeTomorrow = dualTomorrow) }
-        }
-        val cangvuDeferred = async(Dispatchers.IO) {
-            runCatching { fetchCangVuDirect(todayKey, tomorrowKey, includeTomorrow = true) }
-        }
-
-        val pilotcoRes = pilotcoDeferred.await()
-        val cangvuRes = cangvuDeferred.await()
 
         val errors = JSONArray()
-        val pilotcoAllowed = if (dualTomorrow) allowedDates else setOf(todayKey)
-        val pilotcoList = pilotcoRes.getOrElse { e ->
-            errors.put("Hoa tiêu: ${e.message ?: "Lỗi kết nối"}")
-            emptyList()
-        }.filter { pilotcoAllowed.contains(it.optString("dateKey")) }
-
+        val cangvuRes = runCatching { fetchCangVuDirect(todayKey, tomorrowKey, includeTomorrow = true) }
         val cangvuList = cangvuRes.getOrElse { e ->
             errors.put("Cảng vụ: ${e.message ?: "Lỗi kết nối"}")
             emptyList()
         }.filter { allowedDates.contains(it.optString("dateKey")) }
 
-        val merged = mergeAndDeduplicate(cangvuList, pilotcoList)
+        val cleaned = deduplicateAndSortCangVu(cangvuList)
         val ships = JSONArray()
-        for (item in merged) ships.put(item)
+        for (item in cleaned) ships.put(item)
 
-        val cvTodayCount = cangvuList.count { it.optString("dateKey") == todayKey }
-        val htTodayCount = pilotcoList.count { it.optString("dateKey") == todayKey }
-        val cvTomCount = cangvuList.count { it.optString("dateKey") == tomorrowKey }
-        val htTomCount = pilotcoList.count { it.optString("dateKey") == tomorrowKey }
+        val cvTodayCount = cleaned.count { it.optString("dateKey") == todayKey }
+        val cvTomCount = cleaned.count { it.optString("dateKey") == tomorrowKey }
 
-        JSONObject().apply {
+        return JSONObject().apply {
             put("updatedAt", nowVnTime())
             put("syncedDateKey", todayKey)
-            put("tomorrowDualMode", dualTomorrow)
-            put("rawCangVuCount", cangvuList.size)
-            put("rawPilotcoCount", pilotcoList.size)
+            put("rawCangVuCount", cleaned.size)
             put("rawCangVuTodayCount", cvTodayCount)
-            put("rawPilotcoTodayCount", htTodayCount)
             put("rawCangVuTomorrowCount", cvTomCount)
-            put("rawPilotcoTomorrowCount", htTomCount)
             put("ships", ships)
             put("errors", errors)
         }
     }
 
-    private fun areSimilarVesselSpecs(a: JSONObject, b: JSONObject): Boolean {
-        val loaA = a.optString("loa").replace(",", ".").toDoubleOrNull()
-        val loaB = b.optString("loa").replace(",", ".").toDoubleOrNull()
-        if (loaA != null && loaB != null && abs(loaA - loaB) <= 3.0) return true
-        val minA = a.optInt("sortMinutes", 9999)
-        val minB = b.optInt("sortMinutes", 9999)
-        if (minA in 1..1439 && minB in 1..1439 && abs(minA - minB) <= 90) return true
-        return false
-    }
-
-    private fun isFuzzySameShipName(canonA: String, canonB: String): Boolean {
-        if (canonA.isEmpty() || canonB.isEmpty()) return false
-        if (canonA == canonB) return true
-        val shorter = if (canonA.length <= canonB.length) canonA else canonB
-        val longer = if (canonA.length <= canonB.length) canonB else canonA
-        if (shorter.length < 5) return false
-        return longer.startsWith(shorter) || longer.endsWith(shorter)
-    }
-
-    fun mergeAndDeduplicate(cangvuRaw: List<JSONObject>, pilotcoRaw: List<JSONObject>): List<JSONObject> {
-        val cvList = dedupWithinSource(cangvuRaw, isCangVu = true)
-        val htList = dedupWithinSource(pilotcoRaw, isCangVu = false)
-
-        val matchedHtIndices = HashSet<Int>()
-        val result = mutableListOf<JSONObject>()
-
-        // Pass 1: Exact match on (dateKey, type, canonKey)
-        val cvPass2 = mutableListOf<JSONObject>()
-        for (cv in cvList) {
-            val cvDate = cv.optString("dateKey")
-            val cvType = cv.optString("type")
-            val cvCanon = cv.optString("canonKey")
-
-            var matchIdx = -1
-            for (i in htList.indices) {
-                if (matchedHtIndices.contains(i)) continue
-                val ht = htList[i]
-                if (ht.optString("dateKey") == cvDate &&
-                    ht.optString("type") == cvType &&
-                    ht.optString("canonKey") == cvCanon
-                ) {
-                    matchIdx = i
-                    break
-                }
-            }
-
-            if (matchIdx >= 0) {
-                matchedHtIndices.add(matchIdx)
-                result.add(combineRecords(cv, htList[matchIdx]))
-            } else {
-                cvPass2.add(cv)
-            }
-        }
-
-        // Pass 2: Same (dateKey, type) with fuzzy tug+barge / suffix match corroborated by LOA or time
-        val cvPass3 = mutableListOf<JSONObject>()
-        for (cv in cvPass2) {
-            val cvDate = cv.optString("dateKey")
-            val cvType = cv.optString("type")
-            val cvCanon = cv.optString("canonKey")
-
-            var matchIdx = -1
-            for (i in htList.indices) {
-                if (matchedHtIndices.contains(i)) continue
-                val ht = htList[i]
-                if (ht.optString("dateKey") == cvDate &&
-                    ht.optString("type") == cvType &&
-                    isFuzzySameShipName(cvCanon, ht.optString("canonKey")) &&
-                    areSimilarVesselSpecs(cv, ht)
-                ) {
-                    matchIdx = i
-                    break
-                }
-            }
-
-            if (matchIdx >= 0) {
-                matchedHtIndices.add(matchIdx)
-                result.add(combineRecords(cv, htList[matchIdx]))
-            } else {
-                cvPass3.add(cv)
-            }
-        }
-
-        // Pass 3: Same (dateKey, canonKey) across sources when movement type wasn't explicitly conflicting
-        for (cv in cvPass3) {
-            val cvDate = cv.optString("dateKey")
-            val cvCanon = cv.optString("canonKey")
-            val cvType = cv.optString("type")
-            val cvExplicit = cv.optBoolean("typeExplicit", false)
-            val cvMin = cv.optInt("sortMinutes", 9999)
-
-            var matchIdx = -1
-            for (i in htList.indices) {
-                if (matchedHtIndices.contains(i)) continue
-                val ht = htList[i]
-                if (ht.optString("dateKey") == cvDate && ht.optString("canonKey") == cvCanon) {
-                    val htType = ht.optString("type")
-                    val htExplicit = ht.optBoolean("typeExplicit", false)
-                    if (cvExplicit && htExplicit && cvType != htType) continue
-                    val htMin = ht.optInt("sortMinutes", 9999)
-                    val eitherNoRealTime = (cvMin == 9999 || cvMin == 0) || (htMin == 9999 || htMin == 0)
-                    val closeTime = abs(cvMin - htMin) <= 120
-                    if (eitherNoRealTime || closeTime) {
-                        matchIdx = i
-                        break
-                    }
-                }
-            }
-
-            if (matchIdx >= 0) {
-                matchedHtIndices.add(matchIdx)
-                result.add(combineRecords(cv, htList[matchIdx]))
-            } else {
-                result.add(cv)
-            }
-        }
-
-        for (i in htList.indices) {
-            if (!matchedHtIndices.contains(i)) {
-                result.add(htList[i])
-            }
-        }
-
-        // Final guarantee: NEVER allow two entries with identical (dateKey, type, canonKey) in the same tab!
-        val finalMap = LinkedHashMap<String, JSONObject>()
-        for (item in result) {
-            val canon = item.optString("canonKey").ifBlank { canonicalShipKey(item.optString("name")) }
-            val k = "${item.optString("dateKey")}|${item.optString("type")}|$canon"
-            val ex = finalMap[k]
-            if (ex == null) {
-                finalMap[k] = item
-            } else {
-                val mergedItem = if (ex.optBoolean("fromCangVu", false) && item.optBoolean("fromPilotco", false)) {
-                    combineRecords(ex, item)
-                } else if (item.optBoolean("fromCangVu", false) && ex.optBoolean("fromPilotco", false)) {
-                    combineRecords(item, ex)
-                } else {
-                    mergeSameSourceDuplicate(ex, item)
-                }
-                finalMap[k] = mergedItem
-            }
-        }
-
-        return sortShipsAZ(finalMap.values.toList())
-    }
-
-    private fun dedupWithinSource(items: List<JSONObject>, isCangVu: Boolean): List<JSONObject> {
+    fun deduplicateAndSortCangVu(cangvuRaw: List<JSONObject>): List<JSONObject> {
         val byKey = LinkedHashMap<String, JSONObject>()
-        for (raw in items) {
+        for (raw in cangvuRaw) {
             val copy = JSONObject(raw.toString())
-            copy.put("fromCangVu", isCangVu)
-            copy.put("fromPilotco", !isCangVu)
+            copy.put("source", "Cảng vụ TP.HCM")
+            copy.put("fromCangVu", true)
             val canon = canonicalShipKey(copy.optString("name"))
             if (canon.isEmpty()) continue
             copy.put("canonKey", canon)
@@ -657,7 +471,7 @@ object ShipRepository {
                 byKey[key] = mergeSameSourceDuplicate(existing, copy)
             }
         }
-        return byKey.values.toList()
+        return sortShipsAZ(byKey.values.toList())
     }
 
     private fun mergeSameSourceDuplicate(a: JSONObject, b: JSONObject): JSONObject {
@@ -701,136 +515,6 @@ object ShipRepository {
         if (obj.optString("grt").isNotBlank()) score += 2
         score += (obj.optJSONObject("details")?.length() ?: 0)
         return score
-    }
-
-    private fun combineRecords(cv: JSONObject, ht: JSONObject): JSONObject {
-        val cvName = cv.optString("name")
-        val htName = ht.optString("name")
-        val bestName = cleanDisplayNameForMerge(cvName, htName)
-
-        val cvExplicit = cv.optBoolean("typeExplicit", false)
-        val htExplicit = ht.optBoolean("typeExplicit", false)
-        val bestType = when {
-            cv.optString("type") == ht.optString("type") -> cv.optString("type")
-            htExplicit && !cvExplicit -> ht.optString("type")
-            cvExplicit && !htExplicit -> cv.optString("type")
-            else -> ht.optString("type")
-        }
-
-        val cvTime = cv.optString("time").trim()
-        val htTime = ht.optString("time").trim()
-        val cvReal = cvTime.isNotBlank() && cvTime != "00:00"
-        val htReal = htTime.isNotBlank() && htTime != "00:00"
-        val bestTime = when {
-            htReal -> htTime
-            cvReal -> cvTime
-            htTime.isNotBlank() -> htTime
-            else -> cvTime
-        }
-        val bestSortMin = extractSortMinutes(bestTime)
-
-        val isCancelled = cv.optBoolean("isCancelled", false) || ht.optBoolean("isCancelled", false)
-        var isRescheduled = !isCancelled && (cv.optBoolean("isRescheduled", false) || ht.optBoolean("isRescheduled", false))
-        var oldTime = ht.optString("oldTime").ifBlank { cv.optString("oldTime") }
-        var oldDateKey = ht.optString("oldDateKey").ifBlank { cv.optString("oldDateKey") }
-        var newDateKey = ht.optString("newDateKey").ifBlank { cv.optString("newDateKey") }
-
-        val cvRouteRaw = cv.optString("route").trim()
-        val htRouteRaw = ht.optString("route").trim()
-        // Only flag cross-source time difference as rescheduled when BOTH sources refer to the SAME berth/call
-        // and differ by >= 60 min (avoids false yellow alerts from VT-vs-POB offset or different terminals!)
-        if (!isCancelled && !isRescheduled && cvReal && htReal && cvTime != htTime &&
-            areRoutesCompatible(cvRouteRaw, htRouteRaw)
-        ) {
-            val cvMin = extractSortMinutes(cvTime)
-            val htMin = extractSortMinutes(htTime)
-            if (cvMin in 0..1439 && htMin in 0..1439) {
-                val linearDiff = abs(cvMin - htMin)
-                val circularDiff = minOf(linearDiff, 1440 - linearDiff)
-                if (circularDiff >= 60) {
-                    isRescheduled = true
-                    oldTime = cvTime
-                    val span = resolveRescheduleDates(cv.optString("dateKey"), cvTime, htTime)
-                    oldDateKey = span.oldDateKey
-                    newDateKey = span.newDateKey
-                }
-            }
-        }
-
-        val cvRoute = cv.optString("route").trim()
-        val htRoute = ht.optString("route").trim()
-        val bestRoute = when {
-            cvRoute.contains("→") && !htRoute.contains("→") -> cvRoute
-            htRoute.contains("→") && !cvRoute.contains("→") -> htRoute
-            cvRoute.length >= htRoute.length -> cvRoute
-            else -> htRoute
-        }
-
-        val bestLoa = cv.optString("loa").ifBlank { ht.optString("loa") }
-        val bestDraft = cv.optString("draft").ifBlank { ht.optString("draft") }
-        val bestDwt = cv.optString("dwt").ifBlank { ht.optString("dwt") }
-        val bestGrt = ht.optString("grt").ifBlank { cv.optString("grt") }
-
-        val specParts = mutableListOf<String>()
-        if (bestLoa.isNotBlank()) specParts.add("Dài: $bestLoa")
-        if (bestDraft.isNotBlank()) specParts.add("Mớn: $bestDraft")
-        if (bestDwt.isNotBlank()) specParts.add("DWT: $bestDwt")
-        if (bestGrt.isNotBlank()) specParts.add("GRT: $bestGrt")
-        val bestSpec = specParts.joinToString(" • ")
-
-        val mergedDetails = JSONObject()
-        val seenDetailVals = HashSet<String>()
-        val htDetails = ht.optJSONObject("details")
-        if (htDetails != null) {
-            val keys = htDetails.keys()
-            while (keys.hasNext()) {
-                val k = keys.next()
-                val v = htDetails.optString(k).trim()
-                if (v.isNotBlank()) {
-                    mergedDetails.put(k, v)
-                    seenDetailVals.add("${k.lowercase(viLocale)}|$v")
-                }
-            }
-        }
-        val cvDetails = cv.optJSONObject("details")
-        if (cvDetails != null) {
-            val keys = cvDetails.keys()
-            while (keys.hasNext()) {
-                val k = keys.next()
-                val v = cvDetails.optString(k).trim()
-                if (v.isBlank()) continue
-                val sig = "${k.lowercase(viLocale)}|$v"
-                if (seenDetailVals.contains(sig)) continue
-                val outKey = if (mergedDetails.has(k)) "$k (CV)" else k
-                mergedDetails.put(outKey, v)
-            }
-        }
-
-        return JSONObject().apply {
-            put("source", "Cảng vụ & Hoa tiêu")
-            put("fromCangVu", true)
-            put("fromPilotco", true)
-            put("canonKey", cv.optString("canonKey"))
-            put("dateKey", cv.optString("dateKey"))
-            put("dateDisplay", cv.optString("dateDisplay"))
-            put("type", bestType)
-            put("typeExplicit", cvExplicit || htExplicit)
-            put("name", bestName)
-            put("time", bestTime)
-            put("oldTime", oldTime)
-            put("oldDateKey", oldDateKey)
-            put("newDateKey", newDateKey)
-            put("isRescheduled", isRescheduled)
-            put("isCancelled", isCancelled)
-            put("sortMinutes", bestSortMin)
-            put("route", bestRoute)
-            put("loa", bestLoa)
-            put("draft", bestDraft)
-            put("dwt", bestDwt)
-            put("grt", bestGrt)
-            put("spec", bestSpec)
-            put("details", mergedDetails)
-        }
     }
 
     // ==================== MULTI-DAY (TODAY + TOMORROW) FETCHING ====================
@@ -1296,14 +980,8 @@ object ShipRepository {
         tomorrowKey: String
     ): List<JSONObject> {
         if (candidateHtml.isBlank() || isEffectivelySameHtml(baseHtml, candidateHtml)) return emptyList()
-        val isPilotco = sourceName == "Hoa tiêu Miền Nam"
 
-        // For Hoa tiêu, REQUIRE explicit 17/12 confirmation in the returned HTML so 16/12+15/12 can NEVER pose as 17/12!
-        if (isPilotco && !htmlConfirmsDate(candidateHtml, tomorrowKey)) {
-            return emptyList()
-        }
-
-        // Pass A: Parse with full multi-day context (preferDefaultDate = false) so any 15/12 or 16/12 tables stay excluded!
+        // Pass A: Parse with full multi-day context (preferDefaultDate = false) so yesterday/today tables stay excluded
         val contextParsed = parseHtmlTables(candidateHtml, sourceName, defaultDateKey = tomorrowKey, preferDefaultDate = false)
             .filter { it.optString("dateKey") == tomorrowKey }
         if (contextParsed.isNotEmpty() && isGenuineTomorrowResult(
@@ -1311,34 +989,24 @@ object ShipRepository {
                 contextParsed,
                 todaySigs,
                 tomorrowKey,
-                requireExplicitDateConfirm = isPilotco
+                requireExplicitDateConfirm = false
             )
         ) {
             return contextParsed
         }
 
-        // Pass B: For single-day pages (like Cảng vụ POST result) where rows lack explicit date column, use preferDefaultDate = true
-        if (!isPilotco || htmlConfirmsDate(candidateHtml, tomorrowKey)) {
-            val todayKey = getVnDateKey(0)
-            val yestKey = getVnDateKey(-1)
-            val hasOldDateSections = isPilotco && (
-                candidateHtml.contains(formatDateFull(yestKey)) || candidateHtml.contains(formatDateFull(todayKey))
-                )
-            // If a Pilotco response STILL contains both yesterday & today sections, do NOT force-tag everything as tomorrow!
-            if (!hasOldDateSections) {
-                val forcedParsed = parseHtmlTables(candidateHtml, sourceName, defaultDateKey = tomorrowKey, preferDefaultDate = true)
-                    .filter { it.optString("dateKey") == tomorrowKey }
-                if (isGenuineTomorrowResult(
-                        candidateHtml,
-                        forcedParsed,
-                        todaySigs,
-                        tomorrowKey,
-                        requireExplicitDateConfirm = isPilotco
-                    )
-                ) {
-                    return forcedParsed
-                }
-            }
+        // Pass B: Single-day Cảng vụ POST result where rows lack explicit date column
+        val forcedParsed = parseHtmlTables(candidateHtml, sourceName, defaultDateKey = tomorrowKey, preferDefaultDate = true)
+            .filter { it.optString("dateKey") == tomorrowKey }
+        if (isGenuineTomorrowResult(
+                candidateHtml,
+                forcedParsed,
+                todaySigs,
+                tomorrowKey,
+                requireExplicitDateConfirm = false
+            )
+        ) {
+            return forcedParsed
         }
         return emptyList()
     }
@@ -2807,7 +2475,7 @@ object ShipRepository {
 
     /**
      * Detects a table's movement type ("in" / "out" / "move") from its own top header rows
-     * (critical for Pilotco South where "Tàu vào cảng" / "Tàu rời cảng" / "Tàu dời tại cảng" is inside `<th>`, not above `<table>`).
+     * (handles tables where "Tàu vào cảng" / "Tàu rời cảng" / "Tàu dời tại cảng" is inside `<th>`, not above `<table>`).
      */
     private fun detectTypeFromTableHeaderRows(gridRows: List<GridRow>): String? {
         val lim = minOf(3, gridRows.size)
@@ -3141,7 +2809,6 @@ object ShipRepository {
                 val item = JSONObject().apply {
                     put("source", sourceName)
                     put("fromCangVu", sourceName == "Cảng vụ TP.HCM")
-                    put("fromPilotco", sourceName == "Hoa tiêu Miền Nam")
                     put("canonKey", canonicalShipKey(name))
                     put("dateKey", finalDateKey)
                     put("dateDisplay", formatDateFull(finalDateKey))
