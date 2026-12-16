@@ -1,7 +1,9 @@
 package com.thanhduy.lichtautphcm
 
 import android.annotation.SuppressLint
+import android.content.BroadcastReceiver
 import android.content.ClipData
+import android.content.IntentFilter
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -40,6 +42,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -57,7 +60,7 @@ class MainActivity : AppCompatActivity() {
 
     private companion object {
         const val PREFS = "lich_tau_prefs"
-        const val K_CACHE = "ship_cache_v10"
+        const val K_CACHE = "ship_cache_v11"
         const val K_TIME_HIST = "ship_time_hist_v1"
         const val K_LAST_OTA_CHECK = "last_ota_check_ms"
         const val K_REPO = "ota_repo_v1"
@@ -149,11 +152,35 @@ class MainActivity : AppCompatActivity() {
 
     private val searchDebounce = Runnable { renderShips() }
 
+    private var timeReceiverRegistered = false
+
+    private val timeChangeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            if (action == Intent.ACTION_DATE_CHANGED ||
+                action == Intent.ACTION_TIME_CHANGED ||
+                action == Intent.ACTION_TIMEZONE_CHANGED
+            ) {
+                onClockOrTimezoneChanged()
+            }
+        }
+    }
+
     private val dayAndAutoSyncRunnable = object : Runnable {
         override fun run() {
             checkNewDayOrAutoSync()
             mainHandler.postDelayed(this, DAY_CHECK_INTERVAL_MS)
         }
+    }
+
+    private val midnightRolloverRunnable = Runnable {
+        onClockOrTimezoneChanged()
+        scheduleExactTimeTriggers()
+    }
+
+    private val dualHourTriggerRunnable = Runnable {
+        checkNewDayOrAutoSync()
+        scheduleExactTimeTriggers()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -178,11 +205,46 @@ class MainActivity : AppCompatActivity() {
         mainHandler.postDelayed({ checkOtaSilentlyIfDue() }, 3000)
     }
 
+    private fun scheduleExactTimeTriggers() {
+        mainHandler.removeCallbacks(midnightRolloverRunnable)
+        mainHandler.removeCallbacks(dualHourTriggerRunnable)
+        mainHandler.postDelayed(midnightRolloverRunnable, ShipRepository.msUntilNextVnHour(0))
+        val dualH = ParserConfig.current.dualSourceTomorrowHour
+        mainHandler.postDelayed(dualHourTriggerRunnable, ShipRepository.msUntilNextVnHour(dualH))
+    }
+
+    private fun onClockOrTimezoneChanged() {
+        val realToday = ShipRepository.getVnDateKey(0)
+        val realTomorrow = ShipRepository.getVnDateKey(1)
+        val dayChanged = realToday != currentTodayKey
+        currentTodayKey = realToday
+        if (dayChanged || (selectedDateKey != realToday && selectedDateKey != realTomorrow)) {
+            selectedDateKey = realToday
+            tomorrowWebProbedDate = ""
+        }
+        // Immediately purge any stale yesterday entries from memory & cache
+        purgeYesterdayFromState()
+        renderShips()
+        if (!isSyncing) {
+            triggerSync()
+        }
+    }
+
     override fun onStart() {
         super.onStart()
-        // Battery optimization: only run periodic checks while app is visible
+        // Battery-friendly: listen to date/time/timezone broadcasts & exact triggers ONLY while foregrounded
+        if (!timeReceiverRegistered) {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_DATE_CHANGED)
+                addAction(Intent.ACTION_TIME_CHANGED)
+                addAction(Intent.ACTION_TIMEZONE_CHANGED)
+            }
+            ContextCompat.registerReceiver(this, timeChangeReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            timeReceiverRegistered = true
+        }
         mainHandler.removeCallbacks(dayAndAutoSyncRunnable)
         mainHandler.postDelayed(dayAndAutoSyncRunnable, DAY_CHECK_INTERVAL_MS)
+        scheduleExactTimeTriggers()
     }
 
     override fun onResume() {
@@ -197,8 +259,13 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         super.onStop()
-        // Zero background timer wakeups & release hidden WebView immediately when minimized
+        if (timeReceiverRegistered) {
+            runCatching { unregisterReceiver(timeChangeReceiver) }
+            timeReceiverRegistered = false
+        }
         mainHandler.removeCallbacks(dayAndAutoSyncRunnable)
+        mainHandler.removeCallbacks(midnightRolloverRunnable)
+        mainHandler.removeCallbacks(dualHourTriggerRunnable)
         mainHandler.removeCallbacks(searchDebounce)
         destroyHiddenScraper()
     }
@@ -227,11 +294,7 @@ class MainActivity : AppCompatActivity() {
         val realToday = ShipRepository.getVnDateKey(0)
         val nowMs = System.currentTimeMillis()
         if (realToday != currentTodayKey) {
-            currentTodayKey = realToday
-            selectedDateKey = realToday
-            tomorrowWebProbedDate = ""
-            renderShips()
-            triggerSync()
+            onClockOrTimezoneChanged()
             return
         }
         val dualHour = ParserConfig.current.dualSourceTomorrowHour
@@ -685,7 +748,24 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun purgeYesterdayFromState() {
+        val allowed = setOf(currentTodayKey, ShipRepository.getVnDateKey(1))
+        val arr = stateJson.optJSONArray("ships")
+        val kept = JSONArray()
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val s = arr.optJSONObject(i) ?: continue
+                if (allowed.contains(s.optString("dateKey"))) {
+                    kept.put(s)
+                }
+            }
+        }
+        stateJson.put("ships", kept)
+        rebuildShipListFromState()
+    }
+
     private fun rebuildShipListFromState() {
+        val allowed = setOf(currentTodayKey, ShipRepository.getVnDateKey(1))
         val list = mutableListOf<JSONObject>()
         val nMap = HashMap<JSONObject, String>()
         val cMap = HashMap<JSONObject, String>()
@@ -693,6 +773,8 @@ class MainActivity : AppCompatActivity() {
         if (arr != null) {
             for (i in 0 until arr.length()) {
                 val s = arr.optJSONObject(i) ?: continue
+                // Strictly keep ONLY Today & Tomorrow (never yesterday or stale cache!)
+                if (!allowed.contains(s.optString("dateKey"))) continue
                 list.add(s)
                 val cleanNorm = ShipRepository.stripVietnameseDiacritics(s.optString("name")).trim()
                 val compact = cleanNorm.replace(" ", "").replace("-", "")
@@ -855,10 +937,11 @@ class MainActivity : AppCompatActivity() {
         val ships = data.optJSONArray("ships")
         if (ships != null && ships.length() > 0) {
             stateJson = data
-            rebuildShipListFromState()
-            getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(K_CACHE, data.toString()).apply()
+            purgeYesterdayFromState()
+            getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(K_CACHE, stateJson.toString()).apply()
         } else {
             stateJson.put("updatedAt", data.optString("updatedAt", ShipRepository.nowVnTime()))
+            purgeYesterdayFromState()
         }
         renderShips()
     }
@@ -1114,8 +1197,13 @@ class MainActivity : AppCompatActivity() {
                     if (isGenuine) {
                         finished = true
                         cancelPendingRunnables()
-                        val existingCv = cachedShips.filter { it.optBoolean("fromCangVu", false) } + tomParsed
-                        val existingHt = cachedShips.filter { it.optBoolean("fromPilotco", false) }
+                        val allowedKeep = setOf(currentTodayKey, tomorrowKey)
+                        val existingCv = cachedShips.filter {
+                            it.optBoolean("fromCangVu", false) && it.optString("dateKey") == currentTodayKey
+                        } + tomParsed
+                        val existingHt = cachedShips.filter {
+                            it.optBoolean("fromPilotco", false) && allowedKeep.contains(it.optString("dateKey"))
+                        }
                         val merged = ShipRepository.mergeAndDeduplicate(existingCv, existingHt)
                         val arr = JSONArray()
                         for (s in merged) arr.put(s)

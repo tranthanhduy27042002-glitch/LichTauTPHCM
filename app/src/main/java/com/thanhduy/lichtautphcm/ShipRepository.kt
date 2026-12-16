@@ -185,8 +185,25 @@ object ShipRepository {
     }
 
     fun nowVnTime(): String {
-        val sdf = SimpleDateFormat("HH:mm (dd/MM)", viLocale).apply { timeZone = vnTz }
+        val sdf = SimpleDateFormat("HH:mm (dd/MM • GMT+7)", viLocale).apply { timeZone = vnTz }
         return sdf.format(Date())
+    }
+
+    /**
+     * Exact milliseconds until the next occurrence of [targetHour]:00:02 in Asia/Ho_Chi_Minh (GMT+7).
+     */
+    fun msUntilNextVnHour(targetHour: Int): Long {
+        val now = Calendar.getInstance(vnTz)
+        val next = Calendar.getInstance(vnTz).apply {
+            set(Calendar.HOUR_OF_DAY, targetHour)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 2)
+            set(Calendar.MILLISECOND, 0)
+            if (!after(now)) {
+                add(Calendar.DAY_OF_MONTH, 1)
+            }
+        }
+        return (next.timeInMillis - now.timeInMillis).coerceAtLeast(2_000L)
     }
 
     fun stripVietnameseDiacritics(input: String): String {
@@ -244,13 +261,26 @@ object ShipRepository {
         return validWindow.contains(dateKey)
     }
 
+    /**
+     * Recognizes recent past dates (today - 7 .. today - 1) + active schedule dates (today .. today + 2).
+     * Recognizing past 7 days ensures yesterday / older pages & rows are tagged with their TRUE past date
+     * and strictly filtered out — instead of returning null and accidentally falling back to Today!
+     * Dates older than 7 days (e.g. a 3-week-old original arrival date on a shifting ship) remain ignored.
+     */
     private fun buildValidDateWindow(): Set<String> {
-        return setOf(
-            getVnDateKey(-1),
-            getVnDateKey(0),
-            getVnDateKey(1),
-            getVnDateKey(2)
-        )
+        val set = HashSet<String>()
+        for (offset in -7..2) {
+            set.add(getVnDateKey(offset))
+        }
+        return set
+    }
+
+    private fun buildRecentPastSet(): Set<String> {
+        val set = HashSet<String>()
+        for (offset in -7..-1) {
+            set.add(getVnDateKey(offset))
+        }
+        return set
     }
 
     suspend fun fetchAllConcurrent(): JSONObject = coroutineScope {
@@ -338,6 +368,8 @@ object ShipRepository {
         for (cv in cvUnmatched) {
             val cvDate = cv.optString("dateKey")
             val cvCanon = cv.optString("canonKey")
+            val cvType = cv.optString("type")
+            val cvExplicit = cv.optBoolean("typeExplicit", false)
             val cvMin = cv.optInt("sortMinutes", 9999)
 
             var matchIdx = -1
@@ -345,9 +377,13 @@ object ShipRepository {
                 if (matchedHtIndices.contains(i)) continue
                 val ht = htList[i]
                 if (ht.optString("dateKey") == cvDate && ht.optString("canonKey") == cvCanon) {
+                    val htType = ht.optString("type")
+                    val htExplicit = ht.optBoolean("typeExplicit", false)
+                    // Never collapse two different EXPLICIT movements (e.g., ship arrives in morning & departs/shifts same day)
+                    if (cvExplicit && htExplicit && cvType != htType) continue
                     val htMin = ht.optInt("sortMinutes", 9999)
                     val eitherNoRealTime = (cvMin == 9999 || cvMin == 0) || (htMin == 9999 || htMin == 0)
-                    val closeTime = abs(cvMin - htMin) <= 240
+                    val closeTime = abs(cvMin - htMin) <= 120
                     if (eitherNoRealTime || closeTime) {
                         matchIdx = i
                         break
@@ -1111,6 +1147,23 @@ object ShipRepository {
 
         lastCangVuActiveUrl = activeUrl
 
+        // If default page was still displaying yesterday's date (0 Today ships), actively query Today via form!
+        if (combined.none { it.optString("dateKey") == todayKey }) {
+            val activeDoc = Jsoup.parse(activeHtml, activeUrl)
+            val yesterdayKey = getVnDateKey(-1)
+            for (formHtml in submitFormCandidatesForDate(activeDoc, activeUrl, todayKey, yesterdayKey)) {
+                if (htmlConfirmsDate(formHtml, todayKey)) {
+                    val parsedToday = parseHtmlTables(formHtml, "Cảng vụ TP.HCM", defaultDateKey = todayKey, preferDefaultDate = true)
+                        .filter { it.optString("dateKey") == todayKey }
+                    if (parsedToday.isNotEmpty()) {
+                        activeHtml = formHtml
+                        appendUnique(combined, seen, parsedToday)
+                        break
+                    }
+                }
+            }
+        }
+
         if (includeTomorrow && combined.none { it.optString("dateKey") == tomorrowKey }) {
             val tomList = tryFetchTomorrowFromPage(activeHtml, activeUrl, "Cảng vụ TP.HCM", combined, todayKey, tomorrowKey)
             appendUnique(combined, seen, tomList)
@@ -1473,8 +1526,16 @@ object ShipRepository {
     private fun detectTypeFromHeaders(headers: List<String>): String? {
         val joined = headers.joinToString(" ").lowercase(viLocale)
         detectSectionType(joined)?.let { return it }
+        val hasFromAndToBerth = headers.any { h ->
+            val l = h.lowercase(viLocale)
+            l.contains("neo đậu từ") || l.contains("vị trí từ") || l.contains("từ cầu") || l.contains("từ bến")
+        } && headers.any { h ->
+            val l = h.lowercase(viLocale)
+            l.contains("neo đậu đến") || l.contains("vị trí đến") || l.contains("đến cầu") || l.contains("đến bến")
+        }
         val hasOut = joined.contains("giờ rời") || joined.contains("ngày rời") || joined.contains("etd")
-        val hasMove = joined.contains("giờ dời") || joined.contains("ngày dời") || joined.contains("di chuyển") || joined.contains("chuyển cầu")
+        val hasMove = hasFromAndToBerth || joined.contains("giờ dời") || joined.contains("ngày dời") ||
+            joined.contains("di chuyển") || joined.contains("chuyển cầu")
         val hasIn = joined.contains("giờ vào") || joined.contains("ngày vào") || joined.contains("ngày đến") || joined.contains("eta")
         val matchedCount = (if (hasIn) 1 else 0) + (if (hasOut) 1 else 0) + (if (hasMove) 1 else 0)
         if (matchedCount != 1) return null
@@ -1542,7 +1603,7 @@ object ShipRepository {
         val idClass = "${el.id()} ${el.className()}"
         detectTypeFromIdentifier(idClass)?.let { return it }
 
-        val candidates = el.select("h1, h2, h3, h4, h5, h6, .panel-heading, .card-header, .title, .header, caption, legend, strong, b, span, p, a, div")
+        val candidates = el.select("h1, h2, h3, h4, h5, h6, .panel-heading, .card-header, .title, .header, caption, legend, strong, b, span, p, a, div, td, th")
         for (i in candidates.size - 1 downTo 0) {
             val c = candidates[i]
             if (c.selectFirst("table") != null) continue
@@ -1610,7 +1671,16 @@ object ShipRepository {
             var steps = 0
             while (sib != null && steps < 8) {
                 val curSib = sib
-                if (containsDataTable(curSib)) break
+                if (containsDataTable(curSib)) {
+                    // Check if curSib has a trailing section heading placed AFTER its last nested data table
+                    val children = curSib.children()
+                    for (ci in children.size - 1 downTo 0) {
+                        val ch = children[ci]
+                        if (containsDataTable(ch)) break
+                        extractNearestTypeInElement(ch)?.let { return it }
+                    }
+                    break
+                }
                 extractNearestTypeInElement(curSib)?.let { return it }
                 sib = curSib.previousElementSibling()
                 steps++
@@ -1663,33 +1733,40 @@ object ShipRepository {
     }
 
     private fun findPageDefaultDate(doc: Document, validWindow: Set<String>): String? {
-        for (inp in doc.select("input[type=date][value], input[type=text][value]")) {
+        // 1. Date inputs (type="date", date-named inputs, OR any visible input whose value is a full dd/MM/yyyy or yyyy-MM-dd)
+        for (inp in doc.select("input[value]")) {
+            val type = inp.attr("type").lowercase(Locale.US)
+            if (type == "hidden" || type == "submit" || type == "button" || type == "image" || type == "checkbox" || type == "radio") continue
+            val rawVal = inp.attr("value").trim()
             val ident = "${inp.id()} ${inp.attr("name")} ${inp.className()}".lowercase(Locale.US)
-            if (inp.attr("type").equals("date", ignoreCase = true) ||
-                ident.contains("ngay") || ident.contains("date") || ident.contains("day") || ident.contains("lich")
-            ) {
-                extractDateKey(inp.attr("value"), validWindow, allowShortDate = true, allowDashOrDotShort = true)?.let { return it }
+            val isDateVal = fullDateRegex.matches(rawVal) || isoDateRegex.matches(rawVal)
+            if (type == "date" || isDateVal || ident.contains("ngay") || ident.contains("date") || ident.contains("day") || ident.contains("lich")) {
+                extractDateKey(rawVal, validWindow, allowShortDate = true, allowDashOrDotShort = true)?.let { return it }
             }
         }
+        // 2. Selected date dropdowns
         for (opt in doc.select("select option[selected]")) {
             val parentSel = opt.parent()
             val ident = "${parentSel?.id().orEmpty()} ${parentSel?.attr("name").orEmpty()}".lowercase(Locale.US)
-            if (ident.contains("ngay") || ident.contains("date") || ident.contains("day")) {
-                extractDateKey(opt.text().ifBlank { opt.attr("value") }, validWindow, allowShortDate = true, allowDashOrDotShort = true)?.let { return it }
+            val v = opt.text().ifBlank { opt.attr("value") }.trim()
+            if (ident.contains("ngay") || ident.contains("date") || ident.contains("day") || fullDateRegex.containsMatchIn(v)) {
+                extractDateKey(v, validWindow, allowShortDate = true, allowDashOrDotShort = true)?.let { return it }
             }
         }
-
+        // 3. Active tab containing a date
         val activeTab = doc.selectFirst(".nav-tabs .active, .tab.active, .active[data-date], [aria-selected=true]")?.text()
         if (activeTab != null) {
             extractDateKey(activeTab, validWindow, allowShortDate = true)?.let { return it }
         }
-
-        for (el in doc.select("h1, h2, h3, h4, .page-title, .title, .schedule-title, strong, b, span")) {
+        // 4. Schedule banner/heading (catches un-updated pages still showing yesterday's schedule!)
+        for (el in doc.select("h1, h2, h3, h4, h5, .page-title, .title, .schedule-title, caption, strong, b, span, p, label, div, td")) {
+            if (el.selectFirst("table") != null) continue
             val txt = el.text().trim()
             if (txt.length in 6..220) {
                 val low = txt.lowercase(viLocale)
                 if (low.contains("kế hoạch") || low.contains("lịch tàu") || low.contains("điều động") ||
-                    low.contains("tàu vào") || low.contains("tàu rời") || low.contains("tàu đến")
+                    low.contains("tàu vào") || low.contains("tàu rời") || low.contains("tàu đến") ||
+                    low.contains("tàu dời") || low.startsWith("ngày ") || low.startsWith("ngày:")
                 ) {
                     extractDateKey(txt, validWindow, allowShortDate = true)?.let { return it }
                 }
@@ -1952,6 +2029,7 @@ object ShipRepository {
         val result = mutableListOf<JSONObject>()
         val seen = HashSet<String>()
         val validWindow = buildValidDateWindow()
+        val recentPastSet = buildRecentPastSet()
         val pageDate = if (preferDefaultDate) {
             defaultDateKey
         } else {
@@ -2131,20 +2209,27 @@ object ShipRepository {
                 val typeColVal = pickField(
                     alignedHeaders,
                     rawCells,
-                    listOf("loại", "lượt", "tác nghiệp", "hình thức", "hướng", "trạng thái", "diễn giải", "kế hoạch", "điều động", "vào/ra", "đến/rời", "vào/rời", "type", "status", "action")
+                    listOf("loại lượt", "loại tác nghiệp", "tác nghiệp", "hình thức", "hướng", "điều động", "vào/ra", "đến/rời", "vào/rời", "lượt", "trạng thái", "loại", "type", "status", "action"),
+                    excludeKeywords = listOf("hàng", "hang", "hàng hóa", "hang hoa", "loại tàu", "loai tau", "cargo", "vessel type", "ship type")
                 )
                 val colType = if (typeColVal != null) detectTypeFromTypeCell(typeColVal) else null
                 val headerType = detectTypeFromHeaders(alignedHeaders)
                 val rowPhraseType = detectSectionType(rowJoined)
                 val routeType = inferTypeFromRoute(strictFrom ?: fromPlace, toPlace)
 
-                val explicitType = colType ?: currentType ?: headerType ?: rowPhraseType
+                // Priority: explicit section/table heading -> explicit movement column -> header columns -> row phrase -> route inference
+                val explicitType = currentType ?: colType ?: headerType ?: rowPhraseType
                 val finalType = explicitType ?: routeType ?: "in"
 
+                val extractedRowDate = extractRowDateKey(alignedHeaders, rawCells, finalType, validWindow)
+                // Strictly prevent yesterday / recent past rows from leaking into Today or Tomorrow!
+                if (extractedRowDate != null && recentPastSet.contains(extractedRowDate)) {
+                    continue
+                }
                 val finalDateKey = if (preferDefaultDate) {
                     defaultDateKey
                 } else {
-                    extractRowDateKey(alignedHeaders, rawCells, finalType, validWindow) ?: currentDate
+                    extractedRowDate ?: currentDate
                 }
 
                 val timeInfo = extractRowTimeInfo(alignedHeaders, rawCells, finalType, gridRow.struckCols)
