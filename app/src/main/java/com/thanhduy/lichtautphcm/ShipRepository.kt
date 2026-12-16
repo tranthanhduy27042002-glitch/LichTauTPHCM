@@ -185,8 +185,10 @@ object ShipRepository {
     }
 
     fun nowVnTime(): String {
-        val sdf = SimpleDateFormat("HH:mm (dd/MM • GMT+7)", viLocale).apply { timeZone = vnTz }
-        return sdf.format(Date())
+        return runCatching {
+            val sdf = SimpleDateFormat("HH:mm dd/MM", viLocale).apply { timeZone = vnTz }
+            "${sdf.format(Date())} (GMT+7)"
+        }.getOrDefault("--")
     }
 
     /**
@@ -2039,7 +2041,7 @@ object ShipRepository {
         }
 
         for (table in doc.select("table")) {
-            val rawRows = getDirectTableRows(table)
+            val rawRows = runCatching { getDirectTableRows(table) }.getOrDefault(emptyList())
             if (rawRows.size < 2) continue
 
             val gridRows = expandTableGrid(rawRows)

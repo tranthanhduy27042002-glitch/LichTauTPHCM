@@ -11,7 +11,7 @@ import java.util.concurrent.TimeUnit
 object ParserConfig {
 
     private const val PREFS_NAME = "lich_tau_prefs"
-    private const val KEY_RULES_JSON = "parser_rules_cache_v10"
+    private const val KEY_RULES_JSON = "parser_rules_cache_v11"
     private const val KEY_LAST_CHECK = "parser_rules_last_check_ms"
     private const val DEFAULT_REPO = "tranthanhduy27042002-glitch/LichTauTPHCM"
     private const val MIN_AUTO_REFRESH_MS = 30L * 60L * 1000L
@@ -54,7 +54,7 @@ object ParserConfig {
 
     fun defaultRules(): Rules {
         return Rules(
-            rulesVersion = "2.5.0-local",
+            rulesVersion = "2.6.0-local",
             announcement = "",
             autoSyncMinutes = 15,
             dualSourceTomorrowHour = 15,
@@ -172,7 +172,7 @@ object ParserConfig {
                     message = if (changed) "Đã cập nhật luật v${parsed.rulesVersion}" else "Luật đọc v${parsed.rulesVersion} đã mới nhất"
                 )
             }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             RefreshResult(false, false, current.rulesVersion, e.message ?: "Không tải được cấu hình")
         }
     }

@@ -62,7 +62,7 @@ class MainActivity : AppCompatActivity() {
 
     private companion object {
         const val PREFS = "lich_tau_prefs"
-        const val K_CACHE = "ship_cache_v12"
+        const val K_CACHE = "ship_cache_v13"
         const val K_TIME_HIST = "ship_time_hist_v1"
         const val K_LAST_OTA_CHECK = "last_ota_check_ms"
         const val K_REPO = "ota_repo_v1"
@@ -77,12 +77,15 @@ class MainActivity : AppCompatActivity() {
         const val SYNC_ERROR = 3
     }
 
-    private val crashGuardHandler = CoroutineExceptionHandler { _, _ ->
+    private val crashGuardHandler = CoroutineExceptionHandler { _, throwable ->
         mainHandler.post {
-            if (!isFinishing && !isDestroyed) {
+            if (isActivityAlive()) {
                 isSyncing = false
                 isProbingTomorrow = false
                 updateSyncButtonAppearance(SYNC_ERROR)
+                val msg = throwable.message?.take(120) ?: throwable.javaClass.simpleName
+                errorTv.text = "Lỗi đồng bộ: $msg"
+                errorCard.visibility = View.VISIBLE
             }
         }
     }
@@ -477,8 +480,8 @@ class MainActivity : AppCompatActivity() {
         headerCard.addView(dividerView)
 
         val metaRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        updatedTv = TextView(this).apply { text = "Cập nhật: --"; textSize = 11f; layoutParams = LinearLayout.LayoutParams(0, -2, 1f) }
-        sourceStatsTv = TextView(this).apply { text = "CV: 0 • HT: 0"; textSize = 11f; gravity = Gravity.END }
+        updatedTv = TextView(this).apply { text = "Cập nhật: --"; textSize = 11f; maxLines = 1; layoutParams = LinearLayout.LayoutParams(0, -2, 1f) }
+        sourceStatsTv = TextView(this).apply { text = "CV: 0 • HT: 0"; textSize = 11f; maxLines = 1; gravity = Gravity.END }
         metaRow.addView(updatedTv); metaRow.addView(sourceStatsTv)
         headerCard.addView(metaRow)
         rootLayout.addView(headerCard, mlp(8))
@@ -1404,7 +1407,7 @@ class MainActivity : AppCompatActivity() {
         val cutoffH = ParserConfig.current.dualSourceTomorrowHour
         val isTomBeforeCutoff = selectedDateKey != currentTodayKey && ShipRepository.getVnHour() < cutoffH
         sourceStatsTv.text = if (isTomBeforeCutoff) {
-            "CV: $dayCv (Ưu tiên CV <${cutoffH}h)"
+            "CV: $dayCv (Ưu tiên <${cutoffH}h)"
         } else {
             "CV: $dayCv • HT: $dayHt"
         }
@@ -2147,7 +2150,7 @@ class MainActivity : AppCompatActivity() {
                             otaTv.text = (if (hotLine.isNotEmpty()) "$hotLine\n" else "") + "✔️ Đang dùng phiên bản mới nhất v${BuildConfig.VERSION_NAME}."
                         }
                     }
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
                     runOnUiThread {
                         checkBtn.isEnabled = true
                         val hotLine = if (hotRes.ok) "⚡ ${hotRes.message}\n" else ""
@@ -2183,7 +2186,7 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                     }
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
                     runOnUiThread { dlBtn.isEnabled = true; checkBtn.isEnabled = true; otaTv.text = "❌ ${e.message ?: "Lỗi tải APK"}" }
                 }
             }
