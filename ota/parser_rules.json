@@ -1,5 +1,5 @@
 {
-  "rulesVersion": "1.8.0-r1",
+  "rulesVersion": "1.9.0-r1",
   "announcement": "",
   "autoSyncMinutes": 15,
   "sortMode": "az",
@@ -75,5 +75,30 @@
     "dự bị",
     "cano",
     "ca trực"
+  ],
+  "rescheduleKeywords": [
+    "đổi giờ",
+    "điều chỉnh",
+    "dời giờ",
+    "hoãn",
+    "lùi giờ",
+    "chuyển giờ",
+    "thay đổi",
+    "delay",
+    "postpone",
+    "reschedule",
+    "revised"
+  ],
+  "cancelKeywords": [
+    "hủy",
+    "huỷ",
+    "bãi bỏ",
+    "không vào",
+    "không rời",
+    "không đến",
+    "cancel",
+    "canceled",
+    "cancelled",
+    "abort"
   ]
 }

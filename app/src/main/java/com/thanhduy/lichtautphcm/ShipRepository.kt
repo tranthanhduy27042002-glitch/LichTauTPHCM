@@ -43,12 +43,15 @@ object ShipRepository {
     private val shortDotDateRegex = Regex("""(?<!\d)(\d{1,2})\.(\d{1,2})(?!\d)""")
     private val bareDayRegex = Regex("""^(\d{1,2})$""")
     private val pureSlashDateRegex = Regex("""^\d{1,2}/\d{1,2}$""")
+    private val pureTimeOnlyRegex = Regex("""^\s*([01]?\d|2[0-3])[:hH]([0-5]\d)(?:\s*[-–→/]\s*([01]?\d|2[0-3])[:hH]([0-5]\d))?\s*$""")
+    private val pureNumberRegex = Regex("""^\s*[\d.,:/\-–\s]+\s*$""")
     private val timeRegex = Regex("""(?<!\d)([01]?\d|2[0-3])[:hH]([0-5]\d)(?!\d)""")
     private val fourDigitTimeRegex = Regex("""(?<!\d)([01]\d|2[0-3])([0-5]\d)(?!\d)""")
     private val safeIdRegex = Regex("""^[A-Za-z0-9_-]+$""")
     private val diacriticsRegex = Regex("""\p{InCombiningDiacriticalMarks}+""")
     private val leadingSymbolsRegex = Regex("""^[\s*•\-+#.,;:()\[\]]+""")
     private val trailingSymbolsRegex = Regex("""[\s*•]+$""")
+    private val trailingParenFlagRegex = Regex("""\s*\([^)]{1,12}\)\s*$""")
     private val vesselPrefixRegex = Regex("""^(?:M/V|MV|M\.V\.?|S/V|SV|TÀU|TAU)\s+""", RegexOption.IGNORE_CASE)
     private val nonAlnumRegex = Regex("""[^a-z0-9]""")
     private val multiSpaceRegex = Regex("""\s+""")
@@ -59,14 +62,23 @@ object ShipRepository {
 
     private class RowspanCarry(
         val text: String,
+        val struck: Boolean,
         var remaining: Int
     )
 
     private class GridRow(
         val cells: List<String>,
+        val struckCols: Set<Int>,
         val carriedCols: Set<Int>,
         val physicalCellCount: Int,
-        val thCount: Int
+        val thCount: Int,
+        val rowStruck: Boolean
+    )
+
+    private data class TimeParseResult(
+        val time: String,
+        val oldTime: String,
+        val rescheduled: Boolean
     )
 
     private val client: OkHttpClient by lazy {
@@ -82,8 +94,8 @@ object ShipRepository {
             .sslSocketFactory(sslContext.socketFactory, trustAll)
             .hostnameVerifier { _, _ -> true }
             .connectionPool(ConnectionPool(6, 3, TimeUnit.MINUTES))
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
@@ -111,6 +123,12 @@ object ShipRepository {
         return sdf.format(Date())
     }
 
+    fun stripVietnameseDiacritics(input: String): String {
+        val replacedD = input.replace('Đ', 'D').replace('đ', 'd')
+        val decomposed = Normalizer.normalize(replacedD, Normalizer.Form.NFD)
+        return diacriticsRegex.replace(decomposed, "").lowercase(Locale.US)
+    }
+
     fun cleanShipName(rawName: String): String {
         var s = multiSpaceRegex.replace(rawName, " ").trim()
         s = leadingSymbolsRegex.replace(s, "")
@@ -124,18 +142,17 @@ object ShipRepository {
     }
 
     fun canonicalShipKey(rawName: String): String {
-        val cleaned = cleanShipName(rawName)
-        val replacedD = cleaned.replace('Đ', 'D').replace('đ', 'd')
-        val decomposed = Normalizer.normalize(replacedD, Normalizer.Form.NFD)
-        val ascii = diacriticsRegex.replace(decomposed, "").lowercase(Locale.US)
+        var cleaned = cleanShipName(rawName)
+        val withoutFlag = trailingParenFlagRegex.replace(cleaned, "").trim()
+        if (withoutFlag.length >= 3) {
+            cleaned = withoutFlag
+        }
+        val ascii = stripVietnameseDiacritics(cleaned)
         return nonAlnumRegex.replace(ascii, "")
     }
 
     fun normalizeNameForSort(rawName: String): String {
-        val cleaned = cleanShipName(rawName)
-        val replacedD = cleaned.replace('Đ', 'D').replace('đ', 'd')
-        val decomposed = Normalizer.normalize(replacedD, Normalizer.Form.NFD)
-        return diacriticsRegex.replace(decomposed, "").lowercase(Locale.US).trim()
+        return stripVietnameseDiacritics(cleanShipName(rawName)).trim()
     }
 
     fun sortShipsAZ(items: List<JSONObject>): List<JSONObject> {
@@ -171,7 +188,6 @@ object ShipRepository {
     }
 
     suspend fun fetchAllConcurrent(): JSONObject = coroutineScope {
-        val startMs = System.currentTimeMillis()
         val todayKey = getVnDateKey(0)
         val tomorrowKey = getVnDateKey(1)
         val allowedDates = setOf(todayKey, tomorrowKey)
@@ -188,12 +204,12 @@ object ShipRepository {
 
         val errors = JSONArray()
         val pilotcoList = pilotcoRes.getOrElse { e ->
-            errors.put("Hoa tiêu Miền Nam: ${e.message ?: "Lỗi kết nối"}")
+            errors.put("Hoa tiêu: ${e.message ?: "Lỗi kết nối"}")
             emptyList()
         }.filter { allowedDates.contains(it.optString("dateKey")) }
 
         val cangvuList = cangvuRes.getOrElse { e ->
-            errors.put("Cảng vụ TP.HCM: ${e.message ?: "Lỗi kết nối"}")
+            errors.put("Cảng vụ: ${e.message ?: "Lỗi kết nối"}")
             emptyList()
         }.filter { allowedDates.contains(it.optString("dateKey")) }
 
@@ -201,12 +217,9 @@ object ShipRepository {
         val ships = JSONArray()
         for (item in merged) ships.put(item)
 
-        val elapsedMs = System.currentTimeMillis() - startMs
-
         JSONObject().apply {
             put("updatedAt", nowVnTime())
             put("syncedDateKey", todayKey)
-            put("elapsedMs", elapsedMs)
             put("rawCangVuCount", cangvuList.size)
             put("rawPilotcoCount", pilotcoList.size)
             put("ships", ships)
@@ -221,6 +234,7 @@ object ShipRepository {
         val matchedHtIndices = HashSet<Int>()
         val result = mutableListOf<JSONObject>()
 
+        // Pass 1: Exact match on (dateKey, type, canonKey)
         val cvUnmatched = mutableListOf<JSONObject>()
         for (cv in cvList) {
             val cvDate = cv.optString("dateKey")
@@ -248,6 +262,7 @@ object ShipRepository {
             }
         }
 
+        // Pass 2: Same (dateKey, canonKey) across sources within 4h (POB vs berth ETA difference) or missing time
         for (cv in cvUnmatched) {
             val cvDate = cv.optString("dateKey")
             val cvCanon = cv.optString("canonKey")
@@ -260,7 +275,7 @@ object ShipRepository {
                 if (ht.optString("dateKey") == cvDate && ht.optString("canonKey") == cvCanon) {
                     val htMin = ht.optInt("sortMinutes", 9999)
                     val eitherNoRealTime = (cvMin == 9999 || cvMin == 0) || (htMin == 9999 || htMin == 0)
-                    val closeTime = abs(cvMin - htMin) <= 90
+                    val closeTime = abs(cvMin - htMin) <= 240
                     if (eitherNoRealTime || closeTime) {
                         matchIdx = i
                         break
@@ -297,24 +312,35 @@ object ShipRepository {
 
             val dateKey = copy.optString("dateKey")
             val type = copy.optString("type")
-            val min = copy.optInt("sortMinutes", 9999)
-            val timeBucket = if (min in 1..1439) (min / 60).toString() else "any"
-            val key = "$dateKey|$type|$canon|$timeBucket"
+            val key = "$dateKey|$type|$canon"
 
             val existing = byKey[key]
             if (existing == null) {
                 byKey[key] = copy
             } else {
-                byKey[key] = pickRicherSameSource(existing, copy)
+                byKey[key] = mergeSameSourceDuplicate(existing, copy)
             }
         }
         return byKey.values.toList()
     }
 
-    private fun pickRicherSameSource(a: JSONObject, b: JSONObject): JSONObject {
-        val scoreA = recordRichness(a)
-        val scoreB = recordRichness(b)
-        return if (scoreB > scoreA) b else a
+    private fun mergeSameSourceDuplicate(a: JSONObject, b: JSONObject): JSONObject {
+        val winner = if (recordRichness(b) > recordRichness(a)) b else a
+        val loser = if (winner === b) a else b
+        if (loser.optBoolean("isCancelled", false)) winner.put("isCancelled", true)
+        if (loser.optBoolean("isRescheduled", false)) {
+            winner.put("isRescheduled", true)
+            if (winner.optString("oldTime").isBlank() && loser.optString("oldTime").isNotBlank()) {
+                winner.put("oldTime", loser.optString("oldTime"))
+            }
+        }
+        val winTime = winner.optString("time").trim()
+        val loseTime = loser.optString("time").trim()
+        if ((winTime.isBlank() || winTime == "00:00") && loseTime.isNotBlank() && loseTime != "00:00") {
+            winner.put("time", loseTime)
+            winner.put("sortMinutes", extractSortMinutes(loseTime))
+        }
+        return winner
     }
 
     private fun recordRichness(obj: JSONObject): Int {
@@ -350,6 +376,10 @@ object ShipRepository {
             else -> cvTime
         }
         val bestSortMin = extractSortMinutes(bestTime)
+
+        val isCancelled = cv.optBoolean("isCancelled", false) || ht.optBoolean("isCancelled", false)
+        val isRescheduled = !isCancelled && (cv.optBoolean("isRescheduled", false) || ht.optBoolean("isRescheduled", false))
+        val oldTime = ht.optString("oldTime").ifBlank { cv.optString("oldTime") }
 
         val cvRoute = cv.optString("route").trim()
         val htRoute = ht.optString("route").trim()
@@ -412,6 +442,9 @@ object ShipRepository {
             put("typeExplicit", cvExplicit || htExplicit)
             put("name", bestName)
             put("time", bestTime)
+            put("oldTime", oldTime)
+            put("isRescheduled", isRescheduled)
+            put("isCancelled", isCancelled)
             put("sortMinutes", bestSortMin)
             put("route", bestRoute)
             put("spec", bestSpec)
@@ -438,7 +471,7 @@ object ShipRepository {
                     (t.contains(tomShort) || t.contains(tomFull) || t.contains("ngày mai") ||
                         href.contains(tomorrowKey) || href.contains(tomFull))
             }
-            for (a in candidateLinks.take(2)) {
+            for (a in candidateLinks.take(1)) {
                 val url = a.absUrl("href").ifBlank { resolveUrl(URL_PILOTCO, a.attr("href")) }
                 if (url.startsWith("http") && url != URL_PILOTCO) {
                     runCatching {
@@ -488,7 +521,7 @@ object ShipRepository {
                     (t.contains(tomShort) || t.contains(tomFull) || t.contains("ngày mai") ||
                         href.contains(tomorrowKey) || href.contains(tomFull))
             }
-            for (a in links.take(2)) {
+            for (a in links.take(1)) {
                 val url = a.absUrl("href").ifBlank { resolveUrl(URL_CANGVU, a.attr("href")) }
                 if (url.startsWith("http") && url != URL_CANGVU) {
                     runCatching {
@@ -769,6 +802,15 @@ object ShipRepository {
         }
     }
 
+    private fun isLikelyPlaceName(raw: String): Boolean {
+        val t = raw.trim()
+        if (t.length < 2) return false
+        if (pureTimeOnlyRegex.matches(t)) return false
+        if (pureNumberRegex.matches(t)) return false
+        if (fullDateRegex.matches(t) || isoDateRegex.matches(t) || pureSlashDateRegex.matches(t)) return false
+        return t.any { it.isLetter() }
+    }
+
     private fun containsDataTable(el: Element): Boolean {
         if (el.tagName().equals("table", ignoreCase = true)) {
             return getDirectTableRows(el).size >= 2
@@ -976,10 +1018,19 @@ object ShipRepository {
         return cells
     }
 
-    /**
-     * Expands an HTML table into a normalized 2D matrix resolving both colspan and rowspan,
-     * and marking which columns in each row were carried down via rowspan from an earlier row.
-     */
+    private fun hasStrikeThrough(el: Element): Boolean {
+        val style = el.attr("style").lowercase(Locale.US)
+        val cls = el.className().lowercase(Locale.US)
+        if (style.contains("line-through") || cls.contains("cancel") || cls.contains("strike") || cls.contains("huy")) {
+            return true
+        }
+        if (el.selectFirst("del, s, strike") != null) return true
+        for (styled in el.select("[style]")) {
+            if (styled.attr("style").lowercase(Locale.US).contains("line-through")) return true
+        }
+        return false
+    }
+
     private fun expandTableGrid(rows: List<Element>): List<GridRow> {
         val grid = mutableListOf<GridRow>()
         val activeRowspans = HashMap<Int, RowspanCarry>()
@@ -988,8 +1039,13 @@ object ShipRepository {
             val cellEls = getDirectRowCells(tr)
             if (cellEls.isEmpty()) continue
 
+            val rowStruck = tr.attr("style").lowercase(Locale.US).contains("line-through") ||
+                tr.className().lowercase(Locale.US).contains("cancel") ||
+                tr.className().lowercase(Locale.US).contains("huy")
+
             val thCount = cellEls.count { it.tagName().equals("th", ignoreCase = true) }
             val rowCells = mutableListOf<String>()
+            val struckCols = HashSet<Int>()
             val carriedCols = HashSet<Int>()
             var colIdx = 0
 
@@ -998,6 +1054,7 @@ object ShipRepository {
                     val carry = activeRowspans[colIdx]
                     if (carry != null) {
                         rowCells.add(carry.text)
+                        if (carry.struck) struckCols.add(colIdx)
                         carriedCols.add(colIdx)
                         carry.remaining -= 1
                         if (carry.remaining <= 0) {
@@ -1013,28 +1070,34 @@ object ShipRepository {
             for ((elIdx, el) in cellEls.withIndex()) {
                 fillCarriedUpToCurrent()
                 val txt = multiSpaceRegex.replace(el.text(), " ").trim()
+                val cellStruck = hasStrikeThrough(el)
                 val colspan = el.attr("colspan").toIntOrNull()?.coerceIn(1, 10) ?: 1
                 val rowspan = el.attr("rowspan").toIntOrNull()?.coerceIn(1, 20) ?: 1
 
                 val lowTxt = txt.lowercase(viLocale)
-                val splitSttAndShip = colspan == 2 && elIdx == 0 && (lowTxt.contains("tên tàu") || lowTxt.contains("tàu vào") || lowTxt.contains("tàu rời") || lowTxt.contains("tàu dời") || (thCount >= 1 && lowTxt.contains("tàu")))
+                val splitSttAndShip = colspan == 2 && elIdx == 0 && (
+                    lowTxt.contains("tên tàu") || lowTxt.contains("tàu vào") ||
+                        lowTxt.contains("tàu rời") || lowTxt.contains("tàu dời") ||
+                        (thCount >= 1 && lowTxt.contains("tàu"))
+                    )
                 for (c in 0 until colspan) {
                     val cellText = if (splitSttAndShip && c == 0) "STT" else txt
                     rowCells.add(cellText)
+                    if (cellStruck) struckCols.add(colIdx)
                     if (rowspan > 1) {
-                        activeRowspans[colIdx] = RowspanCarry(cellText, rowspan - 1)
+                        activeRowspans[colIdx] = RowspanCarry(cellText, cellStruck, rowspan - 1)
                     }
                     colIdx++
                 }
             }
 
-            // Fill any trailing carried rowspan columns
             if (activeRowspans.isNotEmpty()) {
                 val maxCarryCol = activeRowspans.keys.maxOrNull() ?: -1
                 while (colIdx <= maxCarryCol) {
                     val carry = activeRowspans[colIdx]
                     if (carry != null) {
                         rowCells.add(carry.text)
+                        if (carry.struck) struckCols.add(colIdx)
                         carriedCols.add(colIdx)
                         carry.remaining -= 1
                         if (carry.remaining <= 0) {
@@ -1047,7 +1110,7 @@ object ShipRepository {
                 }
             }
 
-            grid.add(GridRow(rowCells, carriedCols, cellEls.size, thCount))
+            grid.add(GridRow(rowCells, struckCols, carriedCols, cellEls.size, thCount, rowStruck))
         }
         return grid
     }
@@ -1071,9 +1134,6 @@ object ShipRepository {
         return merged
     }
 
-    /**
-     * Detects tables that are pure pilot-duty / cano-roster tables (NO vessel schedule columns).
-     */
     private fun isNonShipRosterTable(headers: List<String>): Boolean {
         if (headers.isEmpty()) return false
         val joined = headers.joinToString(" ").lowercase(viLocale)
@@ -1096,24 +1156,15 @@ object ShipRepository {
             joined.contains("đến") || joined.contains("vị trí")
     }
 
-    /**
-     * Detects Vietnamese pilot names mistaken for vessel names (e.g., "PHÙNG", "PHƯƠNG", "QUANG A", "SỸ B")
-     * when a row lacks vessel route and vessel dimensions.
-     */
     private fun looksLikePilotName(cleanName: String): Boolean {
         if (cleanName.isBlank()) return true
-        // Vessel names with numbers (VINAFCO 26, BAHARI 20, VIET THUAN 045-03) are NOT pilot names
         if (hasDigitRegex.containsMatchIn(cleanName)) return false
-
-        // Classic Vietnamese pilot roster notation: given name + single distinguishing initial (QUANG A, SỸ B, HÙNG C)
         if (pilotSuffixInitialRegex.matches(cleanName)) return true
 
         val words = cleanName.split(" ").filter { it.isNotBlank() }
-        // Single short word with Vietnamese diacritics (PHÙNG, PHƯƠNG, HÙNG, DŨNG, TUẤN, SỸ, HẢI...)
         if (words.size == 1 && vnDiacriticCharRegex.containsMatchIn(cleanName) && cleanName.length <= 10) {
             return true
         }
-        // 2-3 short Vietnamese words with diacritics and no maritime keywords (e.g. "VĂN HÙNG", "NGUYỄN VĂN A")
         if (words.size in 2..4 && vnDiacriticCharRegex.containsMatchIn(cleanName) && cleanName.length <= 22) {
             val low = cleanName.lowercase(viLocale)
             val hasMaritimeWord = low.contains("tàu") || low.contains("sà lan") || low.contains("biển") ||
@@ -1141,10 +1192,6 @@ object ShipRepository {
         return -1
     }
 
-    /**
-     * Merges a continuation sub-row (e.g. second pilot / boarding time / cano under the same ship)
-     * directly into the parent ship record so time & pilot info are preserved without creating a fake ship.
-     */
     private fun mergeContinuationIntoParent(
         parent: JSONObject,
         alignedHeaders: List<String>,
@@ -1153,17 +1200,26 @@ object ShipRepository {
     ) {
         val parentDetails = parent.optJSONObject("details") ?: JSONObject()
 
-        // 1. If parent has no real time (empty or 00:00), pick time from continuation row
         val existingTime = parent.optString("time").trim()
         if (existingTime.isBlank() || existingTime == "00:00") {
-            val subTime = extractRowTime(alignedHeaders, rawCells, parent.optString("type", "in"))
-            if (subTime.isNotBlank() && subTime != "00:00") {
-                parent.put("time", subTime)
-                parent.put("sortMinutes", extractSortMinutes(subTime))
+            val subTimeRes = extractRowTimeInfo(alignedHeaders, rawCells, parent.optString("type", "in"), emptySet())
+            if (subTimeRes.time.isNotBlank() && subTimeRes.time != "00:00") {
+                parent.put("time", subTimeRes.time)
+                parent.put("sortMinutes", extractSortMinutes(subTimeRes.time))
+                if (subTimeRes.rescheduled) {
+                    parent.put("isRescheduled", true)
+                    if (subTimeRes.oldTime.isNotBlank()) parent.put("oldTime", subTimeRes.oldTime)
+                }
             }
         }
 
-        // 2. Append any new non-carried cell info (such as 2nd pilot name, 2nd time, cano) into parent details
+        val joinedSub = rawCells.joinToString(" ").lowercase(viLocale)
+        if (ParserConfig.current.cancelKeywords.any { joinedSub.contains(it) }) {
+            parent.put("isCancelled", true)
+        } else if (ParserConfig.current.rescheduleKeywords.any { joinedSub.contains(it) }) {
+            parent.put("isRescheduled", true)
+        }
+
         val isShiftedRow = carriedCols.isEmpty() && rawCells.size < alignedHeaders.size
         for (i in rawCells.indices) {
             if (carriedCols.contains(i)) continue
@@ -1215,7 +1271,6 @@ object ShipRepository {
 
                 val rowJoined = nonEmptyCells.joinToString(" ").lowercase(viLocale)
 
-                // Section / date divider row
                 if (gridRow.physicalCellCount <= 2 && gridRow.carriedCols.isEmpty()) {
                     detectSectionType(rowJoined)?.let {
                         currentType = it
@@ -1271,7 +1326,6 @@ object ShipRepository {
                     excludeKeywords = listOf("loại", "quốc", "cờ", "hô hiệu", "chủ", "đại lý", "hoa tiêu")
                 )
 
-                // 1. Continuation row detected via rowspan on the ship-name column!
                 if (nameColIdx >= 0 && gridRow.carriedCols.contains(nameColIdx)) {
                     val parentShip = lastShipInTable
                     if (parentShip != null) {
@@ -1280,7 +1334,6 @@ object ShipRepository {
                     continue
                 }
 
-                // 2. Continuation row where the ship-name column exists but is empty (or physical cell count is much smaller than table width)
                 val expectedCols = alignedHeaders.size
                 if (nameColIdx >= 0) {
                     val rawCellAtName = if (nameColIdx < rawCells.size) rawCells[nameColIdx].trim() else ""
@@ -1293,7 +1346,6 @@ object ShipRepository {
                     }
                 }
                 if (expectedCols >= 6 && gridRow.physicalCellCount <= 4 && gridRow.carriedCols.isEmpty()) {
-                    // Shifted sub-row in a malformed table without explicit rowspan (e.g. only [PHÙNG | 11:00 | Cano])
                     val parentShip = lastShipInTable
                     if (parentShip != null) {
                         mergeContinuationIntoParent(parentShip, alignedHeaders, rawCells, gridRow.carriedCols)
@@ -1301,26 +1353,28 @@ object ShipRepository {
                     continue
                 }
 
-                val rawName = if (nameColIdx >= 0 && nameColIdx < rawCells.size) {
-                    rawCells[nameColIdx]
-                } else if (hasSttFirst && rawCells.size > 1) {
-                    rawCells[1]
-                } else {
-                    rawCells[0]
+                val effectiveNameIdx = when {
+                    nameColIdx >= 0 && nameColIdx < rawCells.size -> nameColIdx
+                    hasSttFirst && rawCells.size > 1 -> 1
+                    else -> 0
                 }
+                val rawName = rawCells[effectiveNameIdx]
 
                 val name = cleanShipName(rawName)
                 val nameLow = name.lowercase(viLocale).trim()
                 if (name.length < 2 || ParserConfig.current.skipShipNames.any { nameLow == it } || name.matches(Regex("^\\d+$"))) continue
 
-                // Reject if the extracted name is identical to the Hoa tiêu (pilot) column value
                 val pilotColIdx = findColumnIndex(alignedHeaders, listOf("hoa tiêu", "pilot"))
                 val pilotCellVal = if (pilotColIdx in rawCells.indices) cleanShipName(rawCells[pilotColIdx]) else ""
 
-                val routeExcludes = listOf("ngày", "ngay", "giờ", "gio", "thời gian", "t.g", "tg", "eta", "etd", "date", "time", "tên tàu", "tàu đến", "tàu vào", "tàu rời", "hoa tiêu")
-                val strictFrom = pickField(alignedHeaders, rawCells, listOf("từ cầu", "từ bến", "từ vị trí", "từ", "from"), excludeKeywords = routeExcludes)
-                val genericBerth = pickField(alignedHeaders, rawCells, listOf("cầu bến", "vị trí", "cầu", "bến"), excludeKeywords = routeExcludes)
-                val toPlace = pickField(alignedHeaders, rawCells, listOf("đến cầu", "đến bến", "đến vị trí", "vào cầu", "đến", "tới", "to"), excludeKeywords = routeExcludes)
+                val routeExcludes = listOf(
+                    "ngày", "ngay", "giờ", "gio", "thời gian", "t.g", "tg", "t/g",
+                    "eta", "etd", "pob", "date", "time", "dự kiến", "thực hiện", "lúc",
+                    "cập nhật", "tên tàu", "tàu đến", "tàu vào", "tàu rời", "hoa tiêu"
+                )
+                val strictFrom = pickPlaceField(alignedHeaders, rawCells, listOf("từ cầu", "từ bến", "từ vị trí", "từ", "from"), routeExcludes)
+                val genericBerth = pickPlaceField(alignedHeaders, rawCells, listOf("cầu bến", "vị trí", "cầu", "bến"), routeExcludes)
+                val toPlace = pickPlaceField(alignedHeaders, rawCells, listOf("đến cầu", "đến bến", "đến vị trí", "vào cầu", "đến", "tới", "to"), routeExcludes)
 
                 val fromPlace = strictFrom ?: genericBerth
                 val route = listOfNotNull(fromPlace, toPlace).distinct().joinToString(" → ")
@@ -1340,8 +1394,6 @@ object ShipRepository {
                 ) != null
 
                 val hasAnyVesselEvidence = route.isNotBlank() || spec.isNotBlank() || hasVesselMeta
-
-                // 3. Guard against pilot-only / shifted rows that lack ALL vessel attributes (route, Dài/Mớn/GRT, agency)
                 if (!hasAnyVesselEvidence) {
                     if (hasVesselSchemaColumns(alignedHeaders) || looksLikePilotName(name) ||
                         (pilotCellVal.isNotBlank() && pilotCellVal == name)
@@ -1354,7 +1406,6 @@ object ShipRepository {
                     }
                 }
 
-                // 4. Extra guard: even if a cano column matched spec, reject rows with NO route, NO LOA/Draft/GRT, and pilot-like name
                 val hasDimensions = pickField(alignedHeaders, rawCells, listOf("dài", "loa", "m'n", "mớn", "mon", "draft", "grt", "gt", "dwt")) != null
                 if (route.isBlank() && !hasDimensions && !hasVesselMeta && looksLikePilotName(name)) {
                     val parentShip = lastShipInTable
@@ -1388,8 +1439,23 @@ object ShipRepository {
                 val rowDateKey = extractRowDateKey(alignedHeaders, rawCells, finalType, validWindow)
                 val finalDateKey = rowDateKey ?: currentDate
 
-                val time = extractRowTime(alignedHeaders, rawCells, finalType)
+                val timeInfo = extractRowTimeInfo(alignedHeaders, rawCells, finalType, gridRow.struckCols)
+                val time = timeInfo.time
                 val sortMinutes = extractSortMinutes(time)
+
+                val notesText = listOfNotNull(
+                    pickField(alignedHeaders, rawCells, listOf("ghi chú", "trạng thái", "tình trạng", "diễn giải", "note", "remark", "status")),
+                    rowJoined
+                ).joinToString(" ").lowercase(viLocale)
+
+                val rules = ParserConfig.current
+                val isCancelled = gridRow.rowStruck ||
+                    gridRow.struckCols.contains(effectiveNameIdx) ||
+                    rules.cancelKeywords.any { notesText.contains(it) }
+                val isRescheduled = !isCancelled && (
+                    timeInfo.rescheduled ||
+                        rules.rescheduleKeywords.any { notesText.contains(it) }
+                    )
 
                 val item = JSONObject().apply {
                     put("source", sourceName)
@@ -1402,6 +1468,9 @@ object ShipRepository {
                     put("typeExplicit", explicitType != null)
                     put("name", name)
                     put("time", time)
+                    put("oldTime", timeInfo.oldTime)
+                    put("isRescheduled", isRescheduled)
+                    put("isCancelled", isCancelled)
                     put("sortMinutes", sortMinutes)
                     put("route", route)
                     put("spec", spec)
@@ -1490,7 +1559,12 @@ object ShipRepository {
         return null
     }
 
-    private fun extractRowTime(headers: List<String>, cells: List<String>, moveType: String): String {
+    private fun extractRowTimeInfo(
+        headers: List<String>,
+        cells: List<String>,
+        moveType: String,
+        struckCols: Set<Int>
+    ): TimeParseResult {
         val preferred = when (moveType) {
             "out" -> listOf("giờ rời", "giờ ra", "etd")
             "move" -> listOf("giờ dời", "giờ chuyển")
@@ -1505,35 +1579,51 @@ object ShipRepository {
                 val c = cells[i].trim()
                 if (c.isBlank()) continue
                 if (h.contains(kw)) {
-                    val formatted = formatTimeValue(c)
-                    if (formatted != null) return formatted
+                    val parsed = parseTimeCell(c, struckCols.contains(i))
+                    if (parsed != null) return parsed
                 }
             }
         }
 
-        for (c in cells) {
-            val m = timeRegex.find(c)
-            if (m != null) {
-                val hh = m.groupValues[1].padStart(2, '0')
-                val mm = m.groupValues[2]
-                return "$hh:$mm"
-            }
+        for (i in cells.indices) {
+            val parsed = parseTimeCell(cells[i].trim(), struckCols.contains(i))
+            if (parsed != null) return parsed
         }
-        return ""
+        return TimeParseResult("", "", false)
     }
 
-    private fun formatTimeValue(raw: String): String? {
-        val m = timeRegex.find(raw)
-        if (m != null) {
-            val hh = m.groupValues[1].padStart(2, '0')
-            val mm = m.groupValues[2]
-            return "$hh:$mm"
+    private fun parseTimeCell(raw: String, cellHasStrike: Boolean): TimeParseResult? {
+        val matches = timeRegex.findAll(raw).map { m ->
+            "${m.groupValues[1].padStart(2, '0')}:${m.groupValues[2]}"
+        }.toList()
+
+        if (matches.size >= 2) {
+            val first = matches.first()
+            val last = matches.last()
+            val changed = first != last
+            return TimeParseResult(
+                time = last,
+                oldTime = if (changed) first else "",
+                rescheduled = changed || cellHasStrike
+            )
         }
+        if (matches.size == 1) {
+            return TimeParseResult(
+                time = matches[0],
+                oldTime = "",
+                rescheduled = cellHasStrike
+            )
+        }
+
         val m4 = fourDigitTimeRegex.find(raw)
         if (m4 != null) {
             val asInt = m4.value.toIntOrNull() ?: 0
             if (asInt !in 2020..2035) {
-                return "${m4.groupValues[1]}:${m4.groupValues[2]}"
+                return TimeParseResult(
+                    time = "${m4.groupValues[1]}:${m4.groupValues[2]}",
+                    oldTime = "",
+                    rescheduled = cellHasStrike
+                )
             }
         }
         return null
@@ -1553,6 +1643,25 @@ object ShipRepository {
             if (h != null && min != null) return h * 60 + min
         }
         return 9999
+    }
+
+    private fun pickPlaceField(
+        headers: List<String>,
+        cells: List<String>,
+        keywords: List<String>,
+        excludeKeywords: List<String>
+    ): String? {
+        for (kw in keywords) {
+            for (i in headers.indices) {
+                if (i >= cells.size) break
+                val h = headers[i].lowercase(viLocale)
+                if (excludeKeywords.any { h.contains(it) }) continue
+                if (h.contains(kw) && isLikelyPlaceName(cells[i])) {
+                    return cells[i]
+                }
+            }
+        }
+        return null
     }
 
     private fun pickField(

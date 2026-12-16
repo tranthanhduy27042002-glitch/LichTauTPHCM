@@ -11,7 +11,7 @@ import java.util.concurrent.TimeUnit
 object ParserConfig {
 
     private const val PREFS_NAME = "lich_tau_prefs"
-    private const val KEY_RULES_JSON = "parser_rules_cache_v3"
+    private const val KEY_RULES_JSON = "parser_rules_cache_v4"
     private const val DEFAULT_REPO = "tranthanhduy27042002-glitch/LichTauTPHCM"
 
     data class Rules(
@@ -26,7 +26,9 @@ object ParserConfig {
         val moveKeywords: List<String>,
         val inKeywords: List<String>,
         val seaOuterPoints: List<String>,
-        val skipShipNames: List<String>
+        val skipShipNames: List<String>,
+        val rescheduleKeywords: List<String>,
+        val cancelKeywords: List<String>
     )
 
     data class RefreshResult(
@@ -38,8 +40,8 @@ object ParserConfig {
 
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(4, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(4, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
@@ -51,7 +53,7 @@ object ParserConfig {
 
     fun defaultRules(): Rules {
         return Rules(
-            rulesVersion = "1.8.0-local",
+            rulesVersion = "1.9.0-local",
             announcement = "",
             autoSyncMinutes = 15,
             sortMode = "az",
@@ -77,7 +79,18 @@ object ParserConfig {
                 "định an", "dinh an", "gành rái", "ganh rai", "ps0", "ngoài phao",
                 "cửa biển", "biển đông"
             ),
-            skipShipNames = listOf("tổng", "tổng cộng", "stt", "tên tàu", "ghi chú", "hoa tiêu", "trực ban", "dự bị", "cano", "ca trực")
+            skipShipNames = listOf(
+                "tổng", "tổng cộng", "stt", "tên tàu", "ghi chú",
+                "hoa tiêu", "trực ban", "dự bị", "cano", "ca trực"
+            ),
+            rescheduleKeywords = listOf(
+                "đổi giờ", "điều chỉnh", "dời giờ", "hoãn", "lùi giờ",
+                "chuyển giờ", "thay đổi", "delay", "postpone", "reschedule", "revised"
+            ),
+            cancelKeywords = listOf(
+                "hủy", "huỷ", "bãi bỏ", "không vào", "không rời",
+                "không đến", "cancel", "canceled", "cancelled", "abort"
+            )
         )
     }
 
@@ -172,7 +185,9 @@ object ParserConfig {
             moveKeywords = readStringList(typeKw?.optJSONArray("move"), fallback.moveKeywords),
             inKeywords = readStringList(typeKw?.optJSONArray("in"), fallback.inKeywords),
             seaOuterPoints = readStringList(json.optJSONArray("seaOuterPoints"), fallback.seaOuterPoints),
-            skipShipNames = readStringList(json.optJSONArray("skipShipNames"), fallback.skipShipNames)
+            skipShipNames = readStringList(json.optJSONArray("skipShipNames"), fallback.skipShipNames),
+            rescheduleKeywords = readStringList(json.optJSONArray("rescheduleKeywords"), fallback.rescheduleKeywords),
+            cancelKeywords = readStringList(json.optJSONArray("cancelKeywords"), fallback.cancelKeywords)
         )
     }
 
