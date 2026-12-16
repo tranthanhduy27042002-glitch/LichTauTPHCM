@@ -44,6 +44,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.Comparator
 import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
@@ -209,7 +210,6 @@ class MainActivity : AppCompatActivity() {
         scrollView.addView(body, FrameLayout.LayoutParams(-1, -1))
         rootFrame.addView(scrollView, FrameLayout.LayoutParams(-1, -1))
 
-        // OTA Banner
         otaBanner = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -237,7 +237,6 @@ class MainActivity : AppCompatActivity() {
         otaBanner.addView(otaBtn)
         body.addView(otaBanner, mlp(10))
 
-        // Header
         headerCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(12), dp(12), dp(12))
@@ -282,7 +281,6 @@ class MainActivity : AppCompatActivity() {
         headerCard.addView(metaRow)
         body.addView(headerCard, mlp(10))
 
-        // Date Tabs (Separate by day — NEVER merged)
         dateTabRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -303,7 +301,6 @@ class MainActivity : AppCompatActivity() {
         dateTabRow.addView(btnOtherDate, LinearLayout.LayoutParams(-2, dp(42)).apply { leftMargin = dp(6) })
         body.addView(dateTabRow, mlp(10))
 
-        // Error Card
         errorCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(10), dp(12), dp(10))
@@ -319,7 +316,6 @@ class MainActivity : AppCompatActivity() {
         errorCard.addView(errorTv); errorCard.addView(linkRow)
         body.addView(errorCard, mlp(10))
 
-        // 2x2 Stats
         val r1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         r1.addView(buildStatCard("all", "Tất cả", "Tổng lượt trong ngày", Color.parseColor("#94A3B8")), gridLp(0, 5))
         r1.addView(buildStatCard("in", "Tàu Vào", "Đến cảng / Vào cầu", colIn), gridLp(5, 0))
@@ -330,7 +326,6 @@ class MainActivity : AppCompatActivity() {
         r2.addView(buildStatCard("move", "Di Chuyển", "Dời cầu / Chuyển vị trí", colMove), gridLp(5, 0))
         body.addView(r2, mlp(12))
 
-        // Search & Source
         val fRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         searchInput = EditText(this).apply {
             hint = "Tìm tên tàu, bến, đại lý..."
@@ -583,21 +578,23 @@ class MainActivity : AppCompatActivity() {
         val todayKey = currentTodayKey
         val tomorrowKey = ShipRepository.getVnDateKey(1)
         val bySrc = getAllShipsList().filter { selectedSource == "all" || it.optString("source") == selectedSource }
-        val otherDates = bySrc.map { it.optString("dateKey", todayKey) }
-            .filter { it.isNotBlank() && it != todayKey && it != tomorrowKey }
-            .groupingBy { it }
-            .eachCount()
-            .toSortedMap(compareByDescending { it })
+        val counts = HashMap<String, Int>()
+        for (item in bySrc) {
+            val d = item.optString("dateKey", todayKey)
+            if (d.isNotBlank() && d != todayKey && d != tomorrowKey) {
+                counts[d] = (counts[d] ?: 0) + 1
+            }
+        }
 
-        if (otherDates.isEmpty()) {
+        if (counts.isEmpty()) {
             Toast.makeText(this, "Không có dữ liệu ngày khác", Toast.LENGTH_SHORT).show()
             return
         }
 
-        val keys = otherDates.keys.toList()
+        val keys = counts.keys.sortedDescending()
         val labels = keys.map { k ->
             val tag = if (k == ShipRepository.getVnDateKey(-1)) "Hôm qua • " else ""
-            "$tag${ShipRepository.formatDateFull(k)} (${otherDates[k]} lượt)"
+            "$tag${ShipRepository.formatDateFull(k)} (${counts[k] ?: 0} lượt)"
         }.toTypedArray()
 
         AlertDialog.Builder(this)
@@ -653,7 +650,6 @@ class MainActivity : AppCompatActivity() {
         val bySrcAllDates = if (selectedSource == "all") all else all.filter { it.optString("source") == selectedSource }
         updateDateTabs(bySrcAllDates)
 
-        // Filter strictly by the selected date (NO merging across days)
         val byDateAllSources = all.filter { it.optString("dateKey", currentTodayKey) == selectedDateKey }
         val dayCangVu = byDateAllSources.count { it.optString("source") == "Cảng vụ TP.HCM" }
         val dayPilotco = byDateAllSources.count { it.optString("source") == "Hoa tiêu Miền Nam" }
@@ -673,7 +669,10 @@ class MainActivity : AppCompatActivity() {
             if (searchQuery.isBlank()) return@filter true
             (s.optString("name") + " " + s.optString("route") + " " + s.optString("spec") + " " +
                 (s.optJSONObject("details")?.toString() ?: "")).lowercase(Locale("vi", "VN")).contains(searchQuery)
-        }.sortedWith(compareBy<JSONObject> { it.optInt("sortMinutes", 9999) }.thenBy { it.optString("name") })
+        }.sortedWith(Comparator { a, b ->
+            val cmp = a.optInt("sortMinutes", 9999).compareTo(b.optInt("sortMinutes", 9999))
+            if (cmp != 0) cmp else a.optString("name").compareTo(b.optString("name"))
+        })
 
         shipListBox.removeAllViews()
         if (filtered.isEmpty()) {
