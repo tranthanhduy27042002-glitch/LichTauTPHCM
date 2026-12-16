@@ -62,7 +62,7 @@ class MainActivity : AppCompatActivity() {
 
     private companion object {
         const val PREFS = "lich_tau_prefs"
-        const val K_CACHE = "ship_cache_v13"
+        const val K_CACHE = "ship_cache_v14"
         const val K_TIME_HIST = "ship_time_hist_v1"
         const val K_LAST_OTA_CHECK = "last_ota_check_ms"
         const val K_REPO = "ota_repo_v1"
@@ -773,23 +773,42 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadCache() {
-        val raw = getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(K_CACHE, null)
+        val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        // Clean up any legacy cache keys so old yesterday Hoa tiêu data is completely wiped
+        val ed = prefs.edit()
+        for (v in 1..13) ed.remove("ship_cache_v$v")
+        ed.apply()
+
+        val raw = prefs.getString(K_CACHE, null)
         if (!raw.isNullOrBlank()) {
             runCatching {
                 stateJson = JSONObject(raw)
-                rebuildShipListFromState()
+                purgeYesterdayFromState()
             }
         }
     }
 
+    private fun isShipAllowedNow(s: JSONObject, todayKey: String, tomorrowKey: String, allowPilotcoTomorrow: Boolean): Boolean {
+        val dk = s.optString("dateKey")
+        if (dk != todayKey && dk != tomorrowKey) return false
+        if (dk < todayKey) return false
+        // Before 15:00, never allow Hoa-tiêu-only Tomorrow ships; wait until >= 15:00
+        if (dk == tomorrowKey && !allowPilotcoTomorrow && s.optBoolean("fromPilotco", false) && !s.optBoolean("fromCangVu", false)) {
+            return false
+        }
+        return true
+    }
+
     private fun purgeYesterdayFromState() {
-        val allowed = setOf(currentTodayKey, ShipRepository.getVnDateKey(1))
+        val todayKey = currentTodayKey
+        val tomorrowKey = ShipRepository.getVnDateKey(1)
+        val allowPilotcoTom = ShipRepository.getVnHour() >= ParserConfig.current.dualSourceTomorrowHour
         val arr = stateJson.optJSONArray("ships")
         val kept = JSONArray()
         if (arr != null) {
             for (i in 0 until arr.length()) {
                 val s = arr.optJSONObject(i) ?: continue
-                if (allowed.contains(s.optString("dateKey"))) {
+                if (isShipAllowedNow(s, todayKey, tomorrowKey, allowPilotcoTom)) {
                     kept.put(s)
                 }
             }
@@ -799,7 +818,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun rebuildShipListFromState() {
-        val allowed = setOf(currentTodayKey, ShipRepository.getVnDateKey(1))
+        val todayKey = currentTodayKey
+        val tomorrowKey = ShipRepository.getVnDateKey(1)
+        val allowPilotcoTom = ShipRepository.getVnHour() >= ParserConfig.current.dualSourceTomorrowHour
         val list = mutableListOf<JSONObject>()
         val nMap = HashMap<JSONObject, String>()
         val cMap = HashMap<JSONObject, String>()
@@ -807,8 +828,7 @@ class MainActivity : AppCompatActivity() {
         if (arr != null) {
             for (i in 0 until arr.length()) {
                 val s = arr.optJSONObject(i) ?: continue
-                // Strictly keep ONLY Today & Tomorrow (never yesterday or stale cache!)
-                if (!allowed.contains(s.optString("dateKey"))) continue
+                if (!isShipAllowedNow(s, todayKey, tomorrowKey, allowPilotcoTom)) continue
                 list.add(s)
                 val cleanNorm = ShipRepository.stripVietnameseDiacritics(s.optString("name")).trim()
                 val compact = cleanNorm.replace(" ", "").replace("-", "")
