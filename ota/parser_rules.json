@@ -1,5 +1,5 @@
 {
-  "rulesVersion": "1.7.0-r1",
+  "rulesVersion": "1.8.0-r1",
   "announcement": "",
   "autoSyncMinutes": 15,
   "sortMode": "az",
@@ -69,6 +69,11 @@
     "tổng cộng",
     "stt",
     "tên tàu",
-    "ghi chú"
+    "ghi chú",
+    "hoa tiêu",
+    "trực ban",
+    "dự bị",
+    "cano",
+    "ca trực"
   ]
 }

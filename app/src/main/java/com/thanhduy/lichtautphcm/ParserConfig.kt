@@ -11,7 +11,7 @@ import java.util.concurrent.TimeUnit
 object ParserConfig {
 
     private const val PREFS_NAME = "lich_tau_prefs"
-    private const val KEY_RULES_JSON = "parser_rules_cache_v2"
+    private const val KEY_RULES_JSON = "parser_rules_cache_v3"
     private const val DEFAULT_REPO = "tranthanhduy27042002-glitch/LichTauTPHCM"
 
     data class Rules(
@@ -51,7 +51,7 @@ object ParserConfig {
 
     fun defaultRules(): Rules {
         return Rules(
-            rulesVersion = "1.7.0-local",
+            rulesVersion = "1.8.0-local",
             announcement = "",
             autoSyncMinutes = 15,
             sortMode = "az",
@@ -77,7 +77,7 @@ object ParserConfig {
                 "định an", "dinh an", "gành rái", "ganh rai", "ps0", "ngoài phao",
                 "cửa biển", "biển đông"
             ),
-            skipShipNames = listOf("tổng", "tổng cộng", "stt", "tên tàu", "ghi chú")
+            skipShipNames = listOf("tổng", "tổng cộng", "stt", "tên tàu", "ghi chú", "hoa tiêu", "trực ban", "dự bị", "cano", "ca trực")
         )
     }
 

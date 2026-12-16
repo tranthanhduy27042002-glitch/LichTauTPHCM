@@ -52,7 +52,7 @@ class MainActivity : AppCompatActivity() {
 
     private companion object {
         const val PREFS = "lich_tau_prefs"
-        const val K_CACHE = "ship_cache_v4"
+        const val K_CACHE = "ship_cache_v5"
         const val K_REPO = "ota_repo_v1"
         const val K_LIGHT = "light_theme_v1"
         const val DEFAULT_REPO = "tranthanhduy27042002-glitch/LichTauTPHCM"

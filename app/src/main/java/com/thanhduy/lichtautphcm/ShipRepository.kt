@@ -53,6 +53,21 @@ object ShipRepository {
     private val nonAlnumRegex = Regex("""[^a-z0-9]""")
     private val multiSpaceRegex = Regex("""\s+""")
     private val vtWordRegex = Regex("""(^|[\s(\-])vt($|[\s)\-])""")
+    private val hasDigitRegex = Regex("""\d""")
+    private val pilotSuffixInitialRegex = Regex("""^[\p{L}]+\s+[A-Z]$""")
+    private val vnDiacriticCharRegex = Regex("""[ÀÁÂÃÈÉÊÌÍÒÓÔÕÙÚĂĐĨŨƠƯẠẢẤẦẨẪẬẮẰẲẴẶẸẺẼẾỀỂỄỆỈỊỌỎỐỒỔỖỘỚỜỞỠỢỤỦỨỪỬỮỰỲỴÝỶỸàáâãèéêìíòóôõùúăđĩũơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵýỷỹ]""")
+
+    private class RowspanCarry(
+        val text: String,
+        var remaining: Int
+    )
+
+    private class GridRow(
+        val cells: List<String>,
+        val carriedCols: Set<Int>,
+        val physicalCellCount: Int,
+        val thCount: Int
+    )
 
     private val client: OkHttpClient by lazy {
         val trustAll = object : X509TrustManager {
@@ -96,9 +111,6 @@ object ShipRepository {
         return sdf.format(Date())
     }
 
-    /**
-     * Clean vessel display name: strips leading `* `, `M/V `, stray punctuation, collapses spaces.
-     */
     fun cleanShipName(rawName: String): String {
         var s = multiSpaceRegex.replace(rawName, " ").trim()
         s = leadingSymbolsRegex.replace(s, "")
@@ -111,9 +123,6 @@ object ShipRepository {
         return s.uppercase(viLocale)
     }
 
-    /**
-     * Canonical key for cross-source deduplication (ignores spaces, hyphens, dots, diacritics, `*`, `MV`).
-     */
     fun canonicalShipKey(rawName: String): String {
         val cleaned = cleanShipName(rawName)
         val replacedD = cleaned.replace('Đ', 'D').replace('đ', 'd')
@@ -148,10 +157,6 @@ object ShipRepository {
         })
     }
 
-    /**
-     * Only accept dates within [today - 1 day .. today + 2 days] as valid schedule dates.
-     * Prevents stale page notices / un-updated captions (e.g. 24/11/2026) from hijacking live schedules!
-     */
     private fun isValidScheduleDate(dateKey: String, validWindow: Set<String>): Boolean {
         return validWindow.contains(dateKey)
     }
@@ -165,10 +170,6 @@ object ShipRepository {
         )
     }
 
-    /**
-     * Parallel concurrent sync of both Pilotco & CangVu, keeping strictly Today & Tomorrow,
-     * and merging duplicate vessels across sources so counts never double-count.
-     */
     suspend fun fetchAllConcurrent(): JSONObject = coroutineScope {
         val startMs = System.currentTimeMillis()
         val todayKey = getVnDateKey(0)
@@ -213,13 +214,6 @@ object ShipRepository {
         }
     }
 
-    /**
-     * Merges ships from Cảng vụ and Hoa tiêu into a single deduplicated list:
-     * - Same (dateKey, type, canonicalName) across sources -> merged into 1 record with both flags true.
-     * - Same (dateKey, canonicalName) across sources with matching/missing time -> merged into 1 record
-     *   (prefers explicit movement type, real HH:mm over 00:00, full origin->dest route, combined specs & details).
-     * - Guarantees NO duplicate ship names and NO double-counting when viewing all sources!
-     */
     fun mergeAndDeduplicate(cangvuRaw: List<JSONObject>, pilotcoRaw: List<JSONObject>): List<JSONObject> {
         val cvList = dedupWithinSource(cangvuRaw, isCangVu = true)
         val htList = dedupWithinSource(pilotcoRaw, isCangVu = false)
@@ -227,7 +221,6 @@ object ShipRepository {
         val matchedHtIndices = HashSet<Int>()
         val result = mutableListOf<JSONObject>()
 
-        // Pass 1: Exact match on (dateKey, type, canonicalName)
         val cvUnmatched = mutableListOf<JSONObject>()
         for (cv in cvList) {
             val cvDate = cv.optString("dateKey")
@@ -255,7 +248,6 @@ object ShipRepository {
             }
         }
 
-        // Pass 2: Same (dateKey, canonicalName) across sources where time matches (<= 90m) or one lacks real time
         for (cv in cvUnmatched) {
             val cvDate = cv.optString("dateKey")
             val cvCanon = cv.optString("canonKey")
@@ -284,7 +276,6 @@ object ShipRepository {
             }
         }
 
-        // Add remaining unmatched Hoa tiêu records
         for (i in htList.indices) {
             if (!matchedHtIndices.contains(i)) {
                 result.add(htList[i])
@@ -341,7 +332,6 @@ object ShipRepository {
         val htName = ht.optString("name")
         val bestName = if (htName.length >= cvName.length) htName else cvName
 
-        // Prefer Hoa tiêu's explicit type when types differ (Pilotco tables are strictly separated by movement)
         val cvExplicit = cv.optBoolean("typeExplicit", false)
         val htExplicit = ht.optBoolean("typeExplicit", false)
         val bestType = when {
@@ -351,7 +341,6 @@ object ShipRepository {
             else -> ht.optString("type")
         }
 
-        // Prefer real HH:mm over empty or "00:00"
         val cvTime = cv.optString("time").trim()
         val htTime = ht.optString("time").trim()
         val bestTime = when {
@@ -362,7 +351,6 @@ object ShipRepository {
         }
         val bestSortMin = extractSortMinutes(bestTime)
 
-        // Prefer route with origin -> destination arrow, otherwise longer route
         val cvRoute = cv.optString("route").trim()
         val htRoute = ht.optString("route").trim()
         val bestRoute = when {
@@ -372,7 +360,6 @@ object ShipRepository {
             else -> htRoute
         }
 
-        // Merge spec tokens cleanly without duplicate labels (e.g. Dài, Mớn, GRT, Cano)
         val specMap = LinkedHashMap<String, String>()
         for (rawSpec in listOf(ht.optString("spec"), cv.optString("spec"))) {
             for (part in rawSpec.split("•")) {
@@ -386,7 +373,6 @@ object ShipRepository {
         }
         val bestSpec = specMap.values.joinToString(" • ")
 
-        // Merge details cleanly
         val mergedDetails = JSONObject()
         val seenDetailVals = HashSet<String>()
         val htDetails = ht.optJSONObject("details")
@@ -990,19 +976,80 @@ object ShipRepository {
         return cells
     }
 
-    private fun extractExpandedHeaders(cellEls: List<Element>): List<String> {
-        val out = mutableListOf<String>()
-        for ((index, el) in cellEls.withIndex()) {
-            val txt = multiSpaceRegex.replace(el.text(), " ").trim()
-            val span = el.attr("colspan").toIntOrNull()?.coerceIn(1, 6) ?: 1
-            if (span == 2 && index == 0 && txt.lowercase(viLocale).contains("tàu")) {
-                out.add("STT")
-                out.add(txt)
-            } else {
-                repeat(span) { out.add(txt) }
+    /**
+     * Expands an HTML table into a normalized 2D matrix resolving both colspan and rowspan,
+     * and marking which columns in each row were carried down via rowspan from an earlier row.
+     */
+    private fun expandTableGrid(rows: List<Element>): List<GridRow> {
+        val grid = mutableListOf<GridRow>()
+        val activeRowspans = HashMap<Int, RowspanCarry>()
+
+        for (tr in rows) {
+            val cellEls = getDirectRowCells(tr)
+            if (cellEls.isEmpty()) continue
+
+            val thCount = cellEls.count { it.tagName().equals("th", ignoreCase = true) }
+            val rowCells = mutableListOf<String>()
+            val carriedCols = HashSet<Int>()
+            var colIdx = 0
+
+            fun fillCarriedUpToCurrent() {
+                while (activeRowspans.containsKey(colIdx)) {
+                    val carry = activeRowspans[colIdx]
+                    if (carry != null) {
+                        rowCells.add(carry.text)
+                        carriedCols.add(colIdx)
+                        carry.remaining -= 1
+                        if (carry.remaining <= 0) {
+                            activeRowspans.remove(colIdx)
+                        }
+                    } else {
+                        rowCells.add("")
+                    }
+                    colIdx++
+                }
             }
+
+            for ((elIdx, el) in cellEls.withIndex()) {
+                fillCarriedUpToCurrent()
+                val txt = multiSpaceRegex.replace(el.text(), " ").trim()
+                val colspan = el.attr("colspan").toIntOrNull()?.coerceIn(1, 10) ?: 1
+                val rowspan = el.attr("rowspan").toIntOrNull()?.coerceIn(1, 20) ?: 1
+
+                val lowTxt = txt.lowercase(viLocale)
+                val splitSttAndShip = colspan == 2 && elIdx == 0 && (lowTxt.contains("tên tàu") || lowTxt.contains("tàu vào") || lowTxt.contains("tàu rời") || lowTxt.contains("tàu dời") || (thCount >= 1 && lowTxt.contains("tàu")))
+                for (c in 0 until colspan) {
+                    val cellText = if (splitSttAndShip && c == 0) "STT" else txt
+                    rowCells.add(cellText)
+                    if (rowspan > 1) {
+                        activeRowspans[colIdx] = RowspanCarry(cellText, rowspan - 1)
+                    }
+                    colIdx++
+                }
+            }
+
+            // Fill any trailing carried rowspan columns
+            if (activeRowspans.isNotEmpty()) {
+                val maxCarryCol = activeRowspans.keys.maxOrNull() ?: -1
+                while (colIdx <= maxCarryCol) {
+                    val carry = activeRowspans[colIdx]
+                    if (carry != null) {
+                        rowCells.add(carry.text)
+                        carriedCols.add(colIdx)
+                        carry.remaining -= 1
+                        if (carry.remaining <= 0) {
+                            activeRowspans.remove(colIdx)
+                        }
+                    } else {
+                        rowCells.add("")
+                    }
+                    colIdx++
+                }
+            }
+
+            grid.add(GridRow(rowCells, carriedCols, cellEls.size, thCount))
         }
-        return out
+        return grid
     }
 
     private fun mergeSubHeaders(parentHeaders: List<String>, subHeaders: List<String>): List<String> {
@@ -1024,6 +1071,121 @@ object ShipRepository {
         return merged
     }
 
+    /**
+     * Detects tables that are pure pilot-duty / cano-roster tables (NO vessel schedule columns).
+     */
+    private fun isNonShipRosterTable(headers: List<String>): Boolean {
+        if (headers.isEmpty()) return false
+        val joined = headers.joinToString(" ").lowercase(viLocale)
+        val hasShipColumns = joined.contains("tên tàu") || joined.contains("tàu vào") ||
+            joined.contains("tàu rời") || joined.contains("tàu dời") ||
+            joined.contains("vessel") || joined.contains("ship") ||
+            joined.contains("grt") || joined.contains("dài") || joined.contains("loa") ||
+            joined.contains("m'n") || joined.contains("mớn") || joined.contains("cầu bến")
+        val hasRosterColumns = joined.contains("hoa tiêu") || joined.contains("trực") ||
+            joined.contains("dự bị") || joined.contains("ca trực") || joined.contains("danh sách")
+        return hasRosterColumns && !hasShipColumns
+    }
+
+    private fun hasVesselSchemaColumns(headers: List<String>): Boolean {
+        if (headers.isEmpty()) return false
+        val joined = headers.joinToString(" ").lowercase(viLocale)
+        return joined.contains("cầu bến") || joined.contains("dài") || joined.contains("loa") ||
+            joined.contains("m'n") || joined.contains("mớn") || joined.contains("grt") ||
+            joined.contains("dwt") || joined.contains("đại lý") || joined.contains("từ") ||
+            joined.contains("đến") || joined.contains("vị trí")
+    }
+
+    /**
+     * Detects Vietnamese pilot names mistaken for vessel names (e.g., "PHÙNG", "PHƯƠNG", "QUANG A", "SỸ B")
+     * when a row lacks vessel route and vessel dimensions.
+     */
+    private fun looksLikePilotName(cleanName: String): Boolean {
+        if (cleanName.isBlank()) return true
+        // Vessel names with numbers (VINAFCO 26, BAHARI 20, VIET THUAN 045-03) are NOT pilot names
+        if (hasDigitRegex.containsMatchIn(cleanName)) return false
+
+        // Classic Vietnamese pilot roster notation: given name + single distinguishing initial (QUANG A, SỸ B, HÙNG C)
+        if (pilotSuffixInitialRegex.matches(cleanName)) return true
+
+        val words = cleanName.split(" ").filter { it.isNotBlank() }
+        // Single short word with Vietnamese diacritics (PHÙNG, PHƯƠNG, HÙNG, DŨNG, TUẤN, SỸ, HẢI...)
+        if (words.size == 1 && vnDiacriticCharRegex.containsMatchIn(cleanName) && cleanName.length <= 10) {
+            return true
+        }
+        // 2-3 short Vietnamese words with diacritics and no maritime keywords (e.g. "VĂN HÙNG", "NGUYỄN VĂN A")
+        if (words.size in 2..4 && vnDiacriticCharRegex.containsMatchIn(cleanName) && cleanName.length <= 22) {
+            val low = cleanName.lowercase(viLocale)
+            val hasMaritimeWord = low.contains("tàu") || low.contains("sà lan") || low.contains("biển") ||
+                low.contains("cảng") || low.contains("hải") || low.contains("việt") ||
+                low.contains("sông") || low.contains("đông") || low.contains("nam") ||
+                low.contains("phương đông") || low.contains("thành công") || low.contains("hòa phát") ||
+                low.contains("hoàng") || low.contains("tân")
+            if (!hasMaritimeWord) return true
+        }
+        return false
+    }
+
+    private fun findColumnIndex(
+        headers: List<String>,
+        keywords: List<String>,
+        excludeKeywords: List<String> = emptyList()
+    ): Int {
+        for (kw in keywords) {
+            for (i in headers.indices) {
+                val h = headers[i].lowercase(viLocale)
+                if (excludeKeywords.any { h.contains(it) }) continue
+                if (h.contains(kw)) return i
+            }
+        }
+        return -1
+    }
+
+    /**
+     * Merges a continuation sub-row (e.g. second pilot / boarding time / cano under the same ship)
+     * directly into the parent ship record so time & pilot info are preserved without creating a fake ship.
+     */
+    private fun mergeContinuationIntoParent(
+        parent: JSONObject,
+        alignedHeaders: List<String>,
+        rawCells: List<String>,
+        carriedCols: Set<Int>
+    ) {
+        val parentDetails = parent.optJSONObject("details") ?: JSONObject()
+
+        // 1. If parent has no real time (empty or 00:00), pick time from continuation row
+        val existingTime = parent.optString("time").trim()
+        if (existingTime.isBlank() || existingTime == "00:00") {
+            val subTime = extractRowTime(alignedHeaders, rawCells, parent.optString("type", "in"))
+            if (subTime.isNotBlank() && subTime != "00:00") {
+                parent.put("time", subTime)
+                parent.put("sortMinutes", extractSortMinutes(subTime))
+            }
+        }
+
+        // 2. Append any new non-carried cell info (such as 2nd pilot name, 2nd time, cano) into parent details
+        val isShiftedRow = carriedCols.isEmpty() && rawCells.size < alignedHeaders.size
+        for (i in rawCells.indices) {
+            if (carriedCols.contains(i)) continue
+            val v = rawCells[i].trim()
+            if (v.isBlank()) continue
+            val key = if (isShiftedRow) {
+                if (timeRegex.containsMatchIn(v)) "Giờ bổ sung" else "Hoa tiêu / Bổ sung"
+            } else if (i < alignedHeaders.size && alignedHeaders[i].isNotBlank()) {
+                alignedHeaders[i]
+            } else {
+                "Hoa tiêu / Bổ sung"
+            }
+            val existing = parentDetails.optString(key, "").trim()
+            if (existing.isBlank()) {
+                parentDetails.put(key, v)
+            } else if (!existing.contains(v, ignoreCase = true)) {
+                parentDetails.put(key, "$existing / $v")
+            }
+        }
+        parent.put("details", parentDetails)
+    }
+
     fun parseHtmlTables(html: String, sourceName: String, defaultDateKey: String = getVnDateKey(0)): List<JSONObject> {
         val doc = Jsoup.parse(html)
         val result = mutableListOf<JSONObject>()
@@ -1032,56 +1194,68 @@ object ShipRepository {
         val pageDate = findPageDefaultDate(doc, validWindow) ?: defaultDateKey
 
         for (table in doc.select("table")) {
-            val rows = getDirectTableRows(table)
-            if (rows.size < 2) continue
+            val rawRows = getDirectTableRows(table)
+            if (rawRows.size < 2) continue
+
+            val gridRows = expandTableGrid(rawRows)
+            if (gridRows.size < 2) continue
 
             val tableContextType = findContextTypeForTable(doc, table)
             var currentType: String? = tableContextType
             var currentDate = findContextDateForTable(doc, table, validWindow) ?: pageDate
             var headers = listOf<String>()
             var lastRowWasHeader = false
+            var skipCurrentTable = false
+            var lastShipInTable: JSONObject? = null
 
-            for ((idx, tr) in rows.withIndex()) {
-                val cellEls = getDirectRowCells(tr)
-                if (cellEls.isEmpty()) continue
-                val rawCells = cellEls.map { multiSpaceRegex.replace(it.text(), " ").trim() }
+            for ((idx, gridRow) in gridRows.withIndex()) {
+                val rawCells = gridRow.cells
                 val nonEmptyCells = rawCells.filter { it.isNotBlank() }
                 if (nonEmptyCells.isEmpty()) continue
 
                 val rowJoined = nonEmptyCells.joinToString(" ").lowercase(viLocale)
 
-                if (nonEmptyCells.size <= 2) {
-                    detectSectionType(rowJoined)?.let { currentType = it }
+                // Section / date divider row
+                if (gridRow.physicalCellCount <= 2 && gridRow.carriedCols.isEmpty()) {
+                    detectSectionType(rowJoined)?.let {
+                        currentType = it
+                        lastShipInTable = null
+                    }
                     extractDateKey(rowJoined, validWindow, allowShortDate = true)?.let { currentDate = it }
                     lastRowWasHeader = false
                     continue
                 }
 
-                val thCount = cellEls.count { it.tagName().equals("th", ignoreCase = true) }
-                val isHeader = idx == 0 ||
-                    thCount >= 2 ||
-                    rowJoined.contains("tên tàu") ||
-                    rowJoined.contains("tàu vào cảng") ||
-                    rowJoined.contains("tàu rời cảng") ||
-                    rowJoined.contains("tàu dời") ||
-                    rowJoined.contains("tàu di chuyển") ||
-                    (rowJoined.contains("grt") && (rowJoined.contains("cầu bến") || rowJoined.contains("dài") || rowJoined.contains("từ"))) ||
-                    (lastRowWasHeader && (rowJoined.contains("ngày") || rowJoined.contains("giờ") || rowJoined.contains("từ") || rowJoined.contains("đến") || rowJoined.contains("dài")))
+                val isHeader = gridRow.carriedCols.isEmpty() && (
+                    idx == 0 ||
+                        gridRow.thCount >= 2 ||
+                        rowJoined.contains("tên tàu") ||
+                        rowJoined.contains("tàu vào cảng") ||
+                        rowJoined.contains("tàu rời cảng") ||
+                        rowJoined.contains("tàu dời") ||
+                        rowJoined.contains("tàu di chuyển") ||
+                        (rowJoined.contains("grt") && (rowJoined.contains("cầu bến") || rowJoined.contains("dài") || rowJoined.contains("từ"))) ||
+                        (lastRowWasHeader && (rowJoined.contains("ngày") || rowJoined.contains("giờ") || rowJoined.contains("từ") || rowJoined.contains("đến") || rowJoined.contains("dài")))
+                    )
 
                 if (isHeader) {
-                    detectSectionType(rowJoined)?.let { currentType = it }
-                    extractDateKey(rowJoined, validWindow, allowShortDate = true)?.let { currentDate = it }
-                    val expanded = extractExpandedHeaders(cellEls)
-                    headers = if (lastRowWasHeader && expanded.size < headers.size) {
-                        mergeSubHeaders(headers, expanded)
-                    } else {
-                        expanded
+                    detectSectionType(rowJoined)?.let {
+                        currentType = it
+                        lastShipInTable = null
                     }
+                    extractDateKey(rowJoined, validWindow, allowShortDate = true)?.let { currentDate = it }
+                    headers = if (lastRowWasHeader && rawCells.size < headers.size) {
+                        mergeSubHeaders(headers, rawCells)
+                    } else {
+                        rawCells
+                    }
+                    skipCurrentTable = isNonShipRosterTable(headers)
                     lastRowWasHeader = true
                     continue
                 }
                 lastRowWasHeader = false
 
+                if (skipCurrentTable) continue
                 if (rawCells.size < 3) continue
 
                 val hasSttFirst = rawCells[0].matches(Regex("^\\d+\\.?$"))
@@ -1091,6 +1265,105 @@ object ShipRepository {
                     headers
                 }
 
+                val nameColIdx = findColumnIndex(
+                    alignedHeaders,
+                    listOf("tên tàu", "tàu vào", "tàu rời", "tàu dời", "vessel", "ship", "tàu"),
+                    excludeKeywords = listOf("loại", "quốc", "cờ", "hô hiệu", "chủ", "đại lý", "hoa tiêu")
+                )
+
+                // 1. Continuation row detected via rowspan on the ship-name column!
+                if (nameColIdx >= 0 && gridRow.carriedCols.contains(nameColIdx)) {
+                    val parentShip = lastShipInTable
+                    if (parentShip != null) {
+                        mergeContinuationIntoParent(parentShip, alignedHeaders, rawCells, gridRow.carriedCols)
+                    }
+                    continue
+                }
+
+                // 2. Continuation row where the ship-name column exists but is empty (or physical cell count is much smaller than table width)
+                val expectedCols = alignedHeaders.size
+                if (nameColIdx >= 0) {
+                    val rawCellAtName = if (nameColIdx < rawCells.size) rawCells[nameColIdx].trim() else ""
+                    if (rawCellAtName.isBlank()) {
+                        val parentShip = lastShipInTable
+                        if (parentShip != null) {
+                            mergeContinuationIntoParent(parentShip, alignedHeaders, rawCells, gridRow.carriedCols)
+                        }
+                        continue
+                    }
+                }
+                if (expectedCols >= 6 && gridRow.physicalCellCount <= 4 && gridRow.carriedCols.isEmpty()) {
+                    // Shifted sub-row in a malformed table without explicit rowspan (e.g. only [PHÙNG | 11:00 | Cano])
+                    val parentShip = lastShipInTable
+                    if (parentShip != null) {
+                        mergeContinuationIntoParent(parentShip, alignedHeaders, rawCells, gridRow.carriedCols)
+                    }
+                    continue
+                }
+
+                val rawName = if (nameColIdx >= 0 && nameColIdx < rawCells.size) {
+                    rawCells[nameColIdx]
+                } else if (hasSttFirst && rawCells.size > 1) {
+                    rawCells[1]
+                } else {
+                    rawCells[0]
+                }
+
+                val name = cleanShipName(rawName)
+                val nameLow = name.lowercase(viLocale).trim()
+                if (name.length < 2 || ParserConfig.current.skipShipNames.any { nameLow == it } || name.matches(Regex("^\\d+$"))) continue
+
+                // Reject if the extracted name is identical to the Hoa tiêu (pilot) column value
+                val pilotColIdx = findColumnIndex(alignedHeaders, listOf("hoa tiêu", "pilot"))
+                val pilotCellVal = if (pilotColIdx in rawCells.indices) cleanShipName(rawCells[pilotColIdx]) else ""
+
+                val routeExcludes = listOf("ngày", "ngay", "giờ", "gio", "thời gian", "t.g", "tg", "eta", "etd", "date", "time", "tên tàu", "tàu đến", "tàu vào", "tàu rời", "hoa tiêu")
+                val strictFrom = pickField(alignedHeaders, rawCells, listOf("từ cầu", "từ bến", "từ vị trí", "từ", "from"), excludeKeywords = routeExcludes)
+                val genericBerth = pickField(alignedHeaders, rawCells, listOf("cầu bến", "vị trí", "cầu", "bến"), excludeKeywords = routeExcludes)
+                val toPlace = pickField(alignedHeaders, rawCells, listOf("đến cầu", "đến bến", "đến vị trí", "vào cầu", "đến", "tới", "to"), excludeKeywords = routeExcludes)
+
+                val fromPlace = strictFrom ?: genericBerth
+                val route = listOfNotNull(fromPlace, toPlace).distinct().joinToString(" → ")
+
+                val spec = listOfNotNull(
+                    pickField(alignedHeaders, rawCells, listOf("dài", "loa"))?.let { "Dài: $it" },
+                    pickField(alignedHeaders, rawCells, listOf("m'n", "mớn", "mon", "draft"))?.let { "Mớn: $it" },
+                    pickField(alignedHeaders, rawCells, listOf("grt", "gt"))?.let { "GRT: $it" },
+                    pickField(alignedHeaders, rawCells, listOf("dwt"))?.let { "DWT: $it" },
+                    pickField(alignedHeaders, rawCells, listOf("cano"))?.let { "Cano: $it" }
+                ).joinToString(" • ")
+
+                val hasVesselMeta = pickField(
+                    alignedHeaders,
+                    rawCells,
+                    listOf("đại lý", "quốc tịch", "cờ", "hô hiệu", "imo", "hàng hóa", "trọng tải")
+                ) != null
+
+                val hasAnyVesselEvidence = route.isNotBlank() || spec.isNotBlank() || hasVesselMeta
+
+                // 3. Guard against pilot-only / shifted rows that lack ALL vessel attributes (route, Dài/Mớn/GRT, agency)
+                if (!hasAnyVesselEvidence) {
+                    if (hasVesselSchemaColumns(alignedHeaders) || looksLikePilotName(name) ||
+                        (pilotCellVal.isNotBlank() && pilotCellVal == name)
+                    ) {
+                        val parentShip = lastShipInTable
+                        if (parentShip != null) {
+                            mergeContinuationIntoParent(parentShip, alignedHeaders, rawCells, gridRow.carriedCols)
+                        }
+                        continue
+                    }
+                }
+
+                // 4. Extra guard: even if a cano column matched spec, reject rows with NO route, NO LOA/Draft/GRT, and pilot-like name
+                val hasDimensions = pickField(alignedHeaders, rawCells, listOf("dài", "loa", "m'n", "mớn", "mon", "draft", "grt", "gt", "dwt")) != null
+                if (route.isBlank() && !hasDimensions && !hasVesselMeta && looksLikePilotName(name)) {
+                    val parentShip = lastShipInTable
+                    if (parentShip != null) {
+                        mergeContinuationIntoParent(parentShip, alignedHeaders, rawCells, gridRow.carriedCols)
+                    }
+                    continue
+                }
+
                 val detailMap = JSONObject()
                 for (i in rawCells.indices) {
                     val key = if (i < alignedHeaders.size && alignedHeaders[i].isNotBlank()) alignedHeaders[i] else "Cột ${i + 1}"
@@ -1098,25 +1371,6 @@ object ShipRepository {
                         detailMap.put(key, rawCells[i])
                     }
                 }
-
-                val rawName = pickField(
-                    alignedHeaders,
-                    rawCells,
-                    listOf("tên tàu", "tàu vào", "tàu rời", "tàu dời", "vessel", "ship", "tàu"),
-                    excludeKeywords = listOf("loại", "quốc", "cờ", "hô hiệu", "chủ", "đại lý", "hoa tiêu")
-                ) ?: if (hasSttFirst && rawCells.size > 1) rawCells[1] else rawCells[0]
-
-                val name = cleanShipName(rawName)
-                val nameLow = name.lowercase(viLocale).trim()
-                if (name.length < 2 || ParserConfig.current.skipShipNames.any { nameLow == it } || name.matches(Regex("^\\d+$"))) continue
-
-                val routeExcludes = listOf("ngày", "ngay", "giờ", "gio", "thời gian", "t.g", "tg", "eta", "etd", "date", "time", "tên tàu", "tàu đến", "tàu vào", "tàu rời")
-                val strictFrom = pickField(alignedHeaders, rawCells, listOf("từ cầu", "từ bến", "từ vị trí", "từ", "from"), excludeKeywords = routeExcludes)
-                val genericBerth = pickField(alignedHeaders, rawCells, listOf("cầu bến", "vị trí", "cầu", "bến"), excludeKeywords = routeExcludes)
-                val toPlace = pickField(alignedHeaders, rawCells, listOf("đến cầu", "đến bến", "đến vị trí", "vào cầu", "đến", "tới", "to"), excludeKeywords = routeExcludes)
-
-                val fromPlace = strictFrom ?: genericBerth
-                val route = listOfNotNull(fromPlace, toPlace).distinct().joinToString(" → ")
 
                 val typeColVal = pickField(
                     alignedHeaders,
@@ -1137,13 +1391,6 @@ object ShipRepository {
                 val time = extractRowTime(alignedHeaders, rawCells, finalType)
                 val sortMinutes = extractSortMinutes(time)
 
-                val spec = listOfNotNull(
-                    pickField(alignedHeaders, rawCells, listOf("dài", "loa"))?.let { "Dài: $it" },
-                    pickField(alignedHeaders, rawCells, listOf("m'n", "mớn", "mon", "draft"))?.let { "Mớn: $it" },
-                    pickField(alignedHeaders, rawCells, listOf("grt", "gt"))?.let { "GRT: $it" },
-                    pickField(alignedHeaders, rawCells, listOf("cano"))?.let { "Cano: $it" }
-                ).joinToString(" • ")
-
                 val item = JSONObject().apply {
                     put("source", sourceName)
                     put("fromCangVu", sourceName == "Cảng vụ TP.HCM")
@@ -1163,6 +1410,7 @@ object ShipRepository {
 
                 if (seen.add(buildDedupKey(item))) {
                     result.add(item)
+                    lastShipInTable = item
                 }
             }
         }
