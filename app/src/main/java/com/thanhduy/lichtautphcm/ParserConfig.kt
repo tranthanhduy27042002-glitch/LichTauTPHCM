@@ -11,7 +11,7 @@ import java.util.concurrent.TimeUnit
 object ParserConfig {
 
     private const val PREFS_NAME = "lich_tau_prefs"
-    private const val KEY_RULES_JSON = "parser_rules_cache_v5"
+    private const val KEY_RULES_JSON = "parser_rules_cache_v6"
     private const val KEY_LAST_CHECK = "parser_rules_last_check_ms"
     private const val DEFAULT_REPO = "tranthanhduy27042002-glitch/LichTauTPHCM"
     private const val MIN_AUTO_REFRESH_MS = 30L * 60L * 1000L
@@ -20,6 +20,7 @@ object ParserConfig {
         val rulesVersion: String,
         val announcement: String,
         val autoSyncMinutes: Int,
+        val dualSourceTomorrowHour: Int,
         val sortMode: String,
         val urlCangVu: String,
         val urlCangVuPlan: String,
@@ -53,9 +54,10 @@ object ParserConfig {
 
     fun defaultRules(): Rules {
         return Rules(
-            rulesVersion = "2.0.0-local",
+            rulesVersion = "2.1.0-local",
             announcement = "",
             autoSyncMinutes = 15,
+            dualSourceTomorrowHour = 15,
             sortMode = "az",
             urlCangVu = "https://cangvuhanghaitphcm.gov.vn/index.aspx?page=shipschedule&cat=3107",
             urlCangVuPlan = "https://kehoach.cangvuhanghaitphcm.gov.vn/",
@@ -179,6 +181,7 @@ object ParserConfig {
         val urls = json.optJSONObject("urls")
         val typeKw = json.optJSONObject("typeKeywords")
         val syncMin = json.optInt("autoSyncMinutes", fallback.autoSyncMinutes).coerceIn(5, 120)
+        val dualHour = json.optInt("dualSourceTomorrowHour", fallback.dualSourceTomorrowHour).coerceIn(0, 23)
         val sortRaw = json.optString("sortMode", fallback.sortMode).lowercase(Locale.US).trim()
         val sortMode = if (sortRaw == "time") "time" else "az"
 
@@ -186,6 +189,7 @@ object ParserConfig {
             rulesVersion = json.optString("rulesVersion", fallback.rulesVersion).ifBlank { fallback.rulesVersion },
             announcement = json.optString("announcement", "").trim(),
             autoSyncMinutes = syncMin,
+            dualSourceTomorrowHour = dualHour,
             sortMode = sortMode,
             urlCangVu = urls?.optString("cangvu")?.takeIf { it.startsWith("http") } ?: fallback.urlCangVu,
             urlCangVuPlan = urls?.optString("cangvuPlan")?.takeIf { it.startsWith("http") } ?: fallback.urlCangVuPlan,

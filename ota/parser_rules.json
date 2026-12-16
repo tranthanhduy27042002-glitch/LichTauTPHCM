@@ -1,7 +1,8 @@
 {
-  "rulesVersion": "2.0.0-r1",
+  "rulesVersion": "2.1.0-r1",
   "announcement": "",
   "autoSyncMinutes": 15,
+  "dualSourceTomorrowHour": 15,
   "sortMode": "az",
   "urls": {
     "cangvu": "https://cangvuhanghaitphcm.gov.vn/index.aspx?page=shipschedule&cat=3107",
