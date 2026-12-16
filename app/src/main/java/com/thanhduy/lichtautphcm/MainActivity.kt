@@ -62,8 +62,8 @@ class MainActivity : AppCompatActivity() {
 
     private companion object {
         const val PREFS = "lich_tau_prefs"
-        const val K_CACHE = "ship_cache_v25"
-        const val K_TIME_HIST = "ship_time_hist_v4"
+        const val K_CACHE = "ship_cache_v26"
+        const val K_TIME_HIST = "ship_time_hist_v5"
         const val K_LAST_OTA_CHECK = "last_ota_check_ms"
         const val K_REPO = "ota_repo_v1"
         const val K_LIGHT = "light_theme_v1"
@@ -766,8 +766,8 @@ class MainActivity : AppCompatActivity() {
         val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         // Clean up any legacy cache keys on upgrade
         val ed = prefs.edit()
-        for (v in 1..24) ed.remove("ship_cache_v$v")
-        for (hv in 1..3) ed.remove("ship_time_hist_v$hv")
+        for (v in 1..25) ed.remove("ship_cache_v$v")
+        for (hv in 1..4) ed.remove("ship_time_hist_v$hv")
         ed.apply()
 
         val raw = prefs.getString(K_CACHE, null)
@@ -957,8 +957,13 @@ class MainActivity : AppCompatActivity() {
                 val prevPresentNow = prevDate.isNotBlank() && presentDayKeys.contains("$prevDate|$type|$canon")
                 val sameBerth = ShipRepository.areRoutesCompatible(prevRoute, curRoute)
                 val prevMin = ShipRepository.extractSortMinutes(prevTime)
-                val plausibleRollover = (prevDate < dateKey && prevMin in 720..1439) ||
-                    (prevDate > dateKey && prevMin in 0..720)
+                val curMin = ShipRepository.extractSortMinutes(curTime)
+                val circularShift = if (prevMin in 0..1439 && curMin in 0..1439) {
+                    val d = kotlin.math.abs(prevMin - curMin)
+                    minOf(d, 1440 - d)
+                } else 9999
+                val plausibleRollover = (prevDate < dateKey && prevMin in 1080..1439 && curMin in 0..360 && circularShift <= 360) ||
+                    (prevDate > dateKey && prevMin in 0..360 && curMin in 1080..1439 && circularShift <= 360)
 
                 if (prevDate.isNotBlank() && prevDate != dateKey && !prevPresentNow &&
                     prevTime.isNotBlank() && sameBerth && plausibleRollover

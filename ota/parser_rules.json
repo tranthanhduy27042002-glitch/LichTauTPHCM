@@ -1,5 +1,5 @@
 {
-  "rulesVersion": "3.8.0-r1",
+  "rulesVersion": "3.9.0-r1",
   "announcement": "",
   "autoSyncMinutes": 15,
   "sortMode": "az",
@@ -77,18 +77,17 @@
   ],
   "rescheduleKeywords": [
     "đổi giờ",
-    "điều chỉnh",
     "dời giờ",
-    "hoãn",
     "lùi giờ",
     "chuyển giờ",
-    "thay đổi",
+    "điều chỉnh giờ",
+    "thay đổi giờ",
+    "hoãn",
+    "(đg)",
     "delay",
     "postpone",
     "reschedule",
-    "revised",
-    "(đg)",
-    "đg"
+    "revised"
   ],
   "cancelKeywords": [
     "hủy",

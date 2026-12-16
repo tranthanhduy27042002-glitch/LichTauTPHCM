@@ -11,7 +11,7 @@ import java.util.concurrent.TimeUnit
 object ParserConfig {
 
     private const val PREFS_NAME = "lich_tau_prefs"
-    private const val KEY_RULES_JSON = "parser_rules_cache_v23"
+    private const val KEY_RULES_JSON = "parser_rules_cache_v24"
     private const val KEY_LAST_CHECK = "parser_rules_last_check_ms"
     private const val DEFAULT_REPO = "tranthanhduy27042002-glitch/LichTauTPHCM"
     private const val MIN_AUTO_REFRESH_MS = 30L * 60L * 1000L
@@ -52,7 +52,7 @@ object ParserConfig {
 
     fun defaultRules(): Rules {
         return Rules(
-            rulesVersion = "3.8.0-local",
+            rulesVersion = "3.9.0-local",
             announcement = "",
             autoSyncMinutes = 15,
             sortMode = "az",
@@ -82,8 +82,9 @@ object ParserConfig {
                 "hoa tiêu", "trực ban", "dự bị", "cano", "ca trực"
             ),
             rescheduleKeywords = listOf(
-                "đổi giờ", "điều chỉnh", "dời giờ", "hoãn", "lùi giờ",
-                "chuyển giờ", "thay đổi", "(đg)", "delay", "postpone", "reschedule", "revised"
+                "đổi giờ", "dời giờ", "lùi giờ", "chuyển giờ",
+                "điều chỉnh giờ", "thay đổi giờ", "hoãn", "(đg)",
+                "delay", "postpone", "reschedule", "revised"
             ),
             cancelKeywords = listOf(
                 "hủy", "huỷ", "bãi bỏ", "không vào", "không rời",

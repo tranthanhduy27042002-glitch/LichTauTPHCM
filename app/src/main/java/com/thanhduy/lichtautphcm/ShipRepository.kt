@@ -2381,7 +2381,7 @@ object ShipRepository {
         val joinedSub = rawCells.joinToString(" ").lowercase(viLocale)
         if (ParserConfig.current.cancelKeywords.any { joinedSub.contains(it) }) {
             parent.put("isCancelled", true)
-        } else if (ParserConfig.current.rescheduleKeywords.any { joinedSub.contains(it) }) {
+        } else if (rawCells.size <= 4 && ParserConfig.current.rescheduleKeywords.any { joinedSub.contains(it) }) {
             parent.put("isRescheduled", true)
         }
 
@@ -2774,17 +2774,15 @@ object ShipRepository {
                 val time = timeInfo.time
                 val sortMinutes = extractSortMinutes(time)
 
-                val notesText = listOfNotNull(
-                    pickField(alignedHeaders, rawCells, listOf("ghi chú", "trạng thái", "tình trạng", "diễn giải", "note", "remark", "status")),
-                    rowJoined
-                ).joinToString(" ").lowercase(viLocale)
+                val rawNoteCell = pickField(alignedHeaders, rawCells, listOf("ghi chú", "trạng thái", "tình trạng", "diễn giải", "note", "remark", "status")) ?: ""
+                val noteLower = rawNoteCell.lowercase(viLocale)
+                val cancelScopeText = "$noteLower $rowJoined"
 
                 val rules = ParserConfig.current
                 val isCancelled = gridRow.rowStruck ||
                     gridRow.struckCols.contains(effectiveNameIdx) ||
-                    rules.cancelKeywords.any { notesText.contains(it) }
-                val rawNoteCell = pickField(alignedHeaders, rawCells, listOf("ghi chú", "trạng thái", "tình trạng", "diễn giải", "note", "remark", "status")) ?: ""
-                val noteHasReschedKw = rules.rescheduleKeywords.any { notesText.contains(it) }
+                    rules.cancelKeywords.any { cancelScopeText.contains(it) }
+                val noteHasReschedKw = noteLower.isNotBlank() && rules.rescheduleKeywords.any { noteLower.contains(it) }
                 var finalTimeStr = time
                 var finalOldTimeStr = timeInfo.oldTime
                 var finalOldDateStr = timeInfo.oldDateKey
@@ -2974,7 +2972,10 @@ object ShipRepository {
             val cellDates = extractAllDistinctDates(raw, buildContextDateWindow()).toList()
             val expOldDate = if (cellDates.size >= 2) cellDates.first() else ""
             val expNewDate = if (cellDates.size >= 2) cellDates.last() else ""
-            val changed = (first != last) || (expOldDate.isNotEmpty() && expOldDate != expNewDate)
+            val hasChangeConnector = cellHasStrike || raw.contains("→") || raw.contains("->") ||
+                raw.contains("=>") || raw.contains("/") ||
+                ParserConfig.current.rescheduleKeywords.any { raw.lowercase(viLocale).contains(it) }
+            val changed = hasChangeConnector && ((first != last) || (expOldDate.isNotEmpty() && expOldDate != expNewDate))
             return TimeParseResult(
                 time = last,
                 oldTime = if (changed) first else "",
