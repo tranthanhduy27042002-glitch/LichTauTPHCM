@@ -1,0 +1,203 @@
+package com.thanhduy.lichtautphcm
+
+import android.content.Context
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+
+object ParserConfig {
+
+    private const val PREFS_NAME = "lich_tau_prefs"
+    private const val KEY_RULES_JSON = "parser_rules_cache_v1"
+    private const val DEFAULT_REPO = "tranthanhduy27042002-glitch/LichTauTPHCM"
+
+    data class Rules(
+        val rulesVersion: String,
+        val announcement: String,
+        val autoSyncMinutes: Int,
+        val sortMode: String,
+        val urlCangVu: String,
+        val urlCangVuPlan: String,
+        val urlPilotco: String,
+        val outKeywords: List<String>,
+        val moveKeywords: List<String>,
+        val inKeywords: List<String>,
+        val seaOuterPoints: List<String>,
+        val skipShipNames: List<String>
+    )
+
+    data class RefreshResult(
+        val ok: Boolean,
+        val updated: Boolean,
+        val version: String,
+        val message: String
+    )
+
+    private val client: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
+
+    @Volatile
+    var current: Rules = defaultRules()
+        private set
+
+    fun defaultRules(): Rules {
+        return Rules(
+            rulesVersion = "1.6.0-local",
+            announcement = "",
+            autoSyncMinutes = 15,
+            sortMode = "az",
+            urlCangVu = "https://cangvuhanghaitphcm.gov.vn/index.aspx?page=shipschedule&cat=3107",
+            urlCangVuPlan = "https://kehoach.cangvuhanghaitphcm.gov.vn/",
+            urlPilotco = "https://www.pilotcosouth.vn/ke-hoach-dieu-dong-tau",
+            outKeywords = listOf(
+                "tàu rời", "tàu ra", "rời cảng", "xuất bến", "xuất cảng",
+                "tàu đi", "rời cầu", "khởi hành", "departure"
+            ),
+            moveKeywords = listOf(
+                "tàu dời", "dời tại cảng", "di chuyển", "dịch chuyển",
+                "dời cầu", "chuyển vị trí", "chuyển cầu", "sang cầu",
+                "điều động nội bộ", "shifting"
+            ),
+            inKeywords = listOf(
+                "tàu vào", "vào cảng", "đến cảng", "nhập cảng",
+                "vào cầu", "tàu đến", "arrival"
+            ),
+            seaOuterPoints = listOf(
+                "phao số 0", "phao so 0", "phao 0", "neo vt", "neo vũng tàu", "neo vung tau",
+                "vũng tàu", "vung tau", "ra biển", "ngoài biển", "đi biển", "từ biển",
+                "định an", "dinh an", "gành rái", "ganh rai", "ps0", "ngoài phao",
+                "cửa biển", "biển đông"
+            ),
+            skipShipNames = listOf("tổng", "tổng cộng", "stt", "tên tàu", "ghi chú")
+        )
+    }
+
+    fun loadCached(context: Context) {
+        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_RULES_JSON, null)
+        if (!raw.isNullOrBlank()) {
+            runCatching {
+                current = parseJson(JSONObject(raw), defaultRules())
+            }
+        }
+    }
+
+    fun normalizeRulesUrl(repoOrUrl: String): String {
+        val trimmed = repoOrUrl.trim().removeSuffix("/")
+        return when {
+            trimmed.startsWith("http://") || trimmed.startsWith("https://") -> {
+                when {
+                    trimmed.endsWith("parser_rules.json") -> trimmed
+                    trimmed.endsWith("version.json") -> trimmed.removeSuffix("version.json") + "parser_rules.json"
+                    trimmed.endsWith(".json") -> trimmed
+                    else -> "$trimmed/ota/parser_rules.json"
+                }
+            }
+            trimmed.contains("/") -> {
+                "https://raw.githubusercontent.com/$trimmed/main/ota/parser_rules.json"
+            }
+            else -> {
+                "https://raw.githubusercontent.com/$DEFAULT_REPO/main/ota/parser_rules.json"
+            }
+        }
+    }
+
+    fun refreshFromRemote(context: Context, repoOrUrl: String): RefreshResult {
+        return try {
+            val baseUrl = normalizeRulesUrl(repoOrUrl)
+            val sep = if (baseUrl.contains("?")) "&" else "?"
+            val url = "${baseUrl}${sep}t=${System.currentTimeMillis()}"
+
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "LichTauTPHCM/${BuildConfig.VERSION_NAME}")
+                .header("Cache-Control", "no-cache")
+                .build()
+
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return RefreshResult(
+                        ok = false,
+                        updated = false,
+                        version = current.rulesVersion,
+                        message = "HTTP ${resp.code}"
+                    )
+                }
+                val body = resp.body?.string()?.trim() ?: ""
+                if (!body.startsWith("{")) {
+                    return RefreshResult(
+                        ok = false,
+                        updated = false,
+                        version = current.rulesVersion,
+                        message = "JSON không hợp lệ"
+                    )
+                }
+
+                val json = JSONObject(body)
+                val parsed = parseJson(json, defaultRules())
+                val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val oldRaw = prefs.getString(KEY_RULES_JSON, "") ?: ""
+                val changed = parsed.rulesVersion != current.rulesVersion || oldRaw != body
+
+                current = parsed
+                prefs.edit().putString(KEY_RULES_JSON, body).apply()
+
+                RefreshResult(
+                    ok = true,
+                    updated = changed,
+                    version = parsed.rulesVersion,
+                    message = if (changed) "Đã cập nhật luật v${parsed.rulesVersion}" else "Luật đọc v${parsed.rulesVersion} đã mới nhất"
+                )
+            }
+        } catch (e: Exception) {
+            RefreshResult(
+                ok = false,
+                updated = false,
+                version = current.rulesVersion,
+                message = e.message ?: "Không tải được cấu hình"
+            )
+        }
+    }
+
+    private fun parseJson(json: JSONObject, fallback: Rules): Rules {
+        val urls = json.optJSONObject("urls")
+        val typeKw = json.optJSONObject("typeKeywords")
+        val syncMin = json.optInt("autoSyncMinutes", fallback.autoSyncMinutes).coerceIn(5, 120)
+        val sortRaw = json.optString("sortMode", fallback.sortMode).lowercase(Locale.US).trim()
+        val sortMode = if (sortRaw == "time") "time" else "az"
+
+        return Rules(
+            rulesVersion = json.optString("rulesVersion", fallback.rulesVersion).ifBlank { fallback.rulesVersion },
+            announcement = json.optString("announcement", "").trim(),
+            autoSyncMinutes = syncMin,
+            sortMode = sortMode,
+            urlCangVu = urls?.optString("cangvu")?.takeIf { it.startsWith("http") } ?: fallback.urlCangVu,
+            urlCangVuPlan = urls?.optString("cangvuPlan")?.takeIf { it.startsWith("http") } ?: fallback.urlCangVuPlan,
+            urlPilotco = urls?.optString("pilotco")?.takeIf { it.startsWith("http") } ?: fallback.urlPilotco,
+            outKeywords = readStringList(typeKw?.optJSONArray("out"), fallback.outKeywords),
+            moveKeywords = readStringList(typeKw?.optJSONArray("move"), fallback.moveKeywords),
+            inKeywords = readStringList(typeKw?.optJSONArray("in"), fallback.inKeywords),
+            seaOuterPoints = readStringList(json.optJSONArray("seaOuterPoints"), fallback.seaOuterPoints),
+            skipShipNames = readStringList(json.optJSONArray("skipShipNames"), fallback.skipShipNames)
+        )
+    }
+
+    private fun readStringList(arr: JSONArray?, fallback: List<String>): List<String> {
+        if (arr == null || arr.length() == 0) return fallback
+        val list = mutableListOf<String>()
+        for (i in 0 until arr.length()) {
+            val s = arr.optString(i, "").trim().lowercase(Locale("vi", "VN"))
+            if (s.isNotEmpty()) list.add(s)
+        }
+        return if (list.isEmpty()) fallback else list
+    }
+}

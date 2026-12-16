@@ -1,0 +1,74 @@
+{
+  "rulesVersion": "1.6.0-r1",
+  "announcement": "",
+  "autoSyncMinutes": 15,
+  "sortMode": "az",
+  "urls": {
+    "cangvu": "https://cangvuhanghaitphcm.gov.vn/index.aspx?page=shipschedule&cat=3107",
+    "cangvuPlan": "https://kehoach.cangvuhanghaitphcm.gov.vn/",
+    "pilotco": "https://www.pilotcosouth.vn/ke-hoach-dieu-dong-tau"
+  },
+  "typeKeywords": {
+    "out": [
+      "tàu rời",
+      "tàu ra",
+      "rời cảng",
+      "xuất bến",
+      "xuất cảng",
+      "tàu đi",
+      "rời cầu",
+      "khởi hành",
+      "departure"
+    ],
+    "move": [
+      "tàu dời",
+      "dời tại cảng",
+      "di chuyển",
+      "dịch chuyển",
+      "dời cầu",
+      "chuyển vị trí",
+      "chuyển cầu",
+      "sang cầu",
+      "điều động nội bộ",
+      "shifting"
+    ],
+    "in": [
+      "tàu vào",
+      "vào cảng",
+      "đến cảng",
+      "nhập cảng",
+      "vào cầu",
+      "tàu đến",
+      "arrival"
+    ]
+  },
+  "seaOuterPoints": [
+    "phao số 0",
+    "phao so 0",
+    "phao 0",
+    "neo vt",
+    "neo vũng tàu",
+    "neo vung tau",
+    "vũng tàu",
+    "vung tau",
+    "ra biển",
+    "ngoài biển",
+    "đi biển",
+    "từ biển",
+    "định an",
+    "dinh an",
+    "gành rái",
+    "ganh rai",
+    "ps0",
+    "ngoài phao",
+    "cửa biển",
+    "biển đông"
+  ],
+  "skipShipNames": [
+    "tổng",
+    "tổng cộng",
+    "stt",
+    "tên tàu",
+    "ghi chú"
+  ]
+}

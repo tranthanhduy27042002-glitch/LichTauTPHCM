@@ -24,9 +24,9 @@ import javax.net.ssl.X509TrustManager
 
 object ShipRepository {
 
-    const val URL_CANGVU = "https://cangvuhanghaitphcm.gov.vn/index.aspx?page=shipschedule&cat=3107"
-    const val URL_CANGVU_PLAN = "https://kehoach.cangvuhanghaitphcm.gov.vn/"
-    const val URL_PILOTCO = "https://www.pilotcosouth.vn/ke-hoach-dieu-dong-tau"
+    val URL_CANGVU: String get() = ParserConfig.current.urlCangVu
+    val URL_CANGVU_PLAN: String get() = ParserConfig.current.urlCangVuPlan
+    val URL_PILOTCO: String get() = ParserConfig.current.urlPilotco
 
     private val vnTz: TimeZone = TimeZone.getTimeZone("Asia/Ho_Chi_Minh")
     private val viLocale = Locale("vi", "VN")
@@ -95,8 +95,13 @@ object ShipRepository {
     }
 
     fun sortShipsAZ(items: List<JSONObject>): List<JSONObject> {
+        val byTime = ParserConfig.current.sortMode == "time"
         return items.sortedWith(object : Comparator<JSONObject> {
             override fun compare(a: JSONObject, b: JSONObject): Int {
+                if (byTime) {
+                    val cmpTimeFirst = a.optInt("sortMinutes", 9999).compareTo(b.optInt("sortMinutes", 9999))
+                    if (cmpTimeFirst != 0) return cmpTimeFirst
+                }
                 val na = normalizeNameForSort(a.optString("name"))
                 val nb = normalizeNameForSort(b.optString("name"))
                 val cmpName = na.compareTo(nb)
@@ -403,16 +408,10 @@ object ShipRepository {
 
     private fun detectSectionType(text: String): String? {
         val t = text.lowercase(viLocale)
-        val hasOut = t.contains("tàu rời") || t.contains("tàu ra") || t.contains("rời cảng") ||
-            t.contains("xuất bến") || t.contains("xuất cảng") || t.contains("tàu đi") ||
-            t.contains("rời cầu") || t.contains("khởi hành") || t.contains("departure")
-        val hasMove = t.contains("tàu dời") || t.contains("dời tại cảng") || t.contains("di chuyển") ||
-            t.contains("dịch chuyển") || t.contains("dời cầu") || t.contains("chuyển vị trí") ||
-            t.contains("chuyển cầu") || t.contains("sang cầu") || t.contains("điều động nội bộ") ||
-            t.contains("shifting")
-        val hasIn = t.contains("tàu vào") || t.contains("vào cảng") || t.contains("đến cảng") ||
-            t.contains("nhập cảng") || t.contains("vào cầu") || t.contains("tàu đến") ||
-            t.contains("arrival")
+        val rules = ParserConfig.current
+        val hasOut = rules.outKeywords.any { t.contains(it) }
+        val hasMove = rules.moveKeywords.any { t.contains(it) }
+        val hasIn = rules.inKeywords.any { t.contains(it) }
 
         val matchedCount = (if (hasIn) 1 else 0) + (if (hasOut) 1 else 0) + (if (hasMove) 1 else 0)
         if (matchedCount != 1) return null
@@ -480,14 +479,7 @@ object ShipRepository {
     private fun isSeaOrOuterPoint(place: String): Boolean {
         val t = place.lowercase(viLocale).trim()
         if (t.isEmpty()) return false
-        if (t.contains("phao số 0") || t.contains("phao so 0") || t.contains("phao 0") ||
-            t.contains("neo vt") || t.contains("neo vũng tàu") || t.contains("neo vung tau") ||
-            t.contains("vũng tàu") || t.contains("vung tau") || t.contains("ra biển") ||
-            t.contains("ngoài biển") || t.contains("đi biển") || t.contains("từ biển") ||
-            t.contains("định an") || t.contains("dinh an") || t.contains("gành rái") ||
-            t.contains("ganh rai") || t.contains("ps0") || t.contains("ngoài phao") ||
-            t.contains("cửa biển") || t.contains("biển đông")
-        ) {
+        if (ParserConfig.current.seaOuterPoints.any { t.contains(it) }) {
             return true
         }
         return t == "vt" || t == "biển" || t == "bien" || t == "sea" || t == "p0" ||
@@ -843,7 +835,8 @@ object ShipRepository {
                     excludeKeywords = listOf("loại", "quốc", "cờ", "hô hiệu", "chủ", "đại lý", "hoa tiêu")
                 ) ?: if (hasSttFirst && rawCells.size > 1) rawCells[1] else rawCells[0]
 
-                if (name.isBlank() || name.equals("tổng", ignoreCase = true) || name.matches(Regex("^\\d+$"))) continue
+                val nameLow = name.lowercase(viLocale).trim()
+                if (name.isBlank() || ParserConfig.current.skipShipNames.any { nameLow == it } || name.matches(Regex("^\\d+$"))) continue
 
                 val routeExcludes = listOf("ngày", "ngay", "giờ", "gio", "thời gian", "t.g", "tg", "eta", "etd", "date", "time", "tên tàu", "tàu đến", "tàu vào", "tàu rời")
                 val strictFrom = pickField(alignedHeaders, rawCells, listOf("từ cầu", "từ bến", "từ vị trí", "từ", "from"), excludeKeywords = routeExcludes)

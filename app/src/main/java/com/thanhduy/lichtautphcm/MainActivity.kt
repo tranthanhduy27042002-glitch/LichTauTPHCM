@@ -94,6 +94,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnToday: Button
     private lateinit var btnTomorrow: Button
     private lateinit var btnOtherDate: Button
+    private lateinit var announcementCard: LinearLayout
+    private lateinit var announcementTv: TextView
     private lateinit var errorCard: LinearLayout
     private lateinit var errorTv: TextView
     private lateinit var searchInput: EditText
@@ -126,6 +128,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ParserConfig.loadCached(this)
         isLight = getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(K_LIGHT, false)
         currentTodayKey = ShipRepository.getVnDateKey(0)
         selectedDateKey = currentTodayKey
@@ -178,7 +181,8 @@ class MainActivity : AppCompatActivity() {
             triggerSync()
             return
         }
-        if (lastSyncMillis > 0L && (nowMs - lastSyncMillis) >= AUTO_SYNC_INTERVAL_MS && !isSyncing) {
+        val intervalMs = ParserConfig.current.autoSyncMinutes.toLong() * 60L * 1000L
+        if (lastSyncMillis > 0L && (nowMs - lastSyncMillis) >= intervalMs && !isSyncing) {
             triggerSync()
         }
     }
@@ -300,6 +304,21 @@ class MainActivity : AppCompatActivity() {
         dateTabRow.addView(btnOtherDate, LinearLayout.LayoutParams(-2, dp(42)).apply { leftMargin = dp(6) })
         body.addView(dateTabRow, mlp(10))
 
+        announcementCard = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            background = bgBox(Color.parseColor("#0F2942"), colAccent, 1, 12)
+            visibility = View.GONE
+        }
+        announcementTv = TextView(this).apply {
+            setTextColor(Color.parseColor("#E0F2FE"))
+            textSize = 12f
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        }
+        announcementCard.addView(announcementTv)
+        body.addView(announcementCard, mlp(10))
+
         errorCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(10), dp(12), dp(10))
@@ -361,7 +380,7 @@ class MainActivity : AppCompatActivity() {
         body.addView(shipListBox, mlp(16))
 
         footerTv = TextView(this).apply {
-            text = "Lịch Tàu TP.HCM v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) • Sắp xếp A-Z • by ThanhDuy2k2"
+            text = buildFooterText()
             textSize = 11f
             gravity = Gravity.CENTER
         }
@@ -471,14 +490,48 @@ class MainActivity : AppCompatActivity() {
         if (!raw.isNullOrBlank()) runCatching { stateJson = JSONObject(raw) }
     }
 
+    private fun buildFooterText(): String {
+        val sortTxt = if (ParserConfig.current.sortMode == "time") "Theo giờ" else "A-Z"
+        return "Lịch Tàu TP.HCM v${BuildConfig.VERSION_NAME} • Luật ${ParserConfig.current.rulesVersion} ($sortTxt) • by ThanhDuy2k2"
+    }
+
+    private fun refreshAnnouncementBanner() {
+        val note = ParserConfig.current.announcement
+        if (note.isNotBlank()) {
+            announcementTv.text = "📢 $note"
+            announcementCard.visibility = View.VISIBLE
+        } else {
+            announcementCard.visibility = View.GONE
+        }
+        footerTv.text = buildFooterText()
+    }
+
     private fun triggerSync() {
         if (isSyncing) return
         currentTodayKey = ShipRepository.getVnDateKey(0)
         isSyncing = true
         syncBtn.isEnabled = false
         syncBtn.text = "Đang tải..."
-        statusTv.text = "Đang đồng bộ hôm nay & ngày mai..."
+        statusTv.text = "Đang kiểm tra cập nhật & đồng bộ tàu..."
+        val repo = getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(K_REPO, DEFAULT_REPO) ?: DEFAULT_REPO
+
         scope.launch(Dispatchers.IO) {
+            // 1. Hot-update scraping rules from GitHub immediately (no APK reinstall required)
+            val ruleRes = ParserConfig.refreshFromRemote(this@MainActivity, repo)
+            if (ruleRes.updated) {
+                runOnUiThread {
+                    refreshAnnouncementBanner()
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Đã tự động cập nhật bộ lọc mới (${ruleRes.version})",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            } else {
+                runOnUiThread { refreshAnnouncementBanner() }
+            }
+
+            // 2. Scrape live ship schedules using the freshly updated rules
             val res = try {
                 ShipRepository.fetchAll()
             } catch (e: Exception) {
@@ -804,7 +857,7 @@ class MainActivity : AppCompatActivity() {
         val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(12), dp(18), dp(8)) }
         box.addView(TextView(this).apply {
-            text = "Phiên bản: v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\nSắp xếp tên tàu A-Z • Tự động đồng bộ mỗi 15 phút & tự chuyển ngày mới sau 00:00.\nNgười phát triển: by ThanhDuy2k2"
+            text = "App: v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) • Luật đọc: ${ParserConfig.current.rulesVersion}\nTự động kiểm tra & cập nhật luật đọc trực tuyến mỗi lần mở/đồng bộ (không cần cài lại APK).\nNgười phát triển: by ThanhDuy2k2"
             textSize = 13f; setPadding(0, 0, 0, dp(10))
         })
         box.addView(TextView(this).apply { text = "Kho GitHub OTA (owner/repo):"; textSize = 12f })
@@ -842,22 +895,29 @@ class MainActivity : AppCompatActivity() {
             prefs.edit().putString(K_REPO, repo).apply()
             otaTv.text = "Đang kiểm tra từ GitHub..."; dlBtn.visibility = View.GONE; bar.visibility = View.GONE; checkBtn.isEnabled = false
             scope.launch(Dispatchers.IO) {
+                val hotRes = ParserConfig.refreshFromRemote(this@MainActivity, repo)
+                runOnUiThread { refreshAnnouncementBanner() }
                 try {
                     val res = OtaUpdater.checkForUpdate(repo)
                     runOnUiThread {
                         checkBtn.isEnabled = true
+                        val hotLine = if (hotRes.ok) "⚡ ${hotRes.message}" else "⚡ Luật đọc hiện tại: v${hotRes.version}"
                         if (res.optBoolean("hasUpdate", false)) {
                             otaUrl = res.optString("apkUrl", "")
                             otaLabel = "v${res.optString("remoteVersionName")} (${res.optInt("remoteVersionCode")})"
                             otaNotes = res.optString("releaseNotes", "")
                             otaBannerTv.text = "Có bản mới $otaLabel"; otaBanner.visibility = View.VISIBLE
-                            otaTv.text = "✅ Có bản mới: $otaLabel\n$otaNotes"; dlBtn.visibility = View.VISIBLE
+                            otaTv.text = "$hotLine\n✅ Có bản APK mới: $otaLabel\n$otaNotes"; dlBtn.visibility = View.VISIBLE
                         } else {
-                            otaTv.text = "✔️ Đang dùng bản mới nhất v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})."
+                            otaTv.text = "$hotLine\n✔️ Ứng dụng đang ở bản mới nhất v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})."
                         }
                     }
                 } catch (e: Exception) {
-                    runOnUiThread { checkBtn.isEnabled = true; otaTv.text = "⚠️ ${e.message ?: "Lỗi kiểm tra cập nhật"}" }
+                    runOnUiThread {
+                        checkBtn.isEnabled = true
+                        val hotLine = if (hotRes.ok) "⚡ ${hotRes.message}\n" else ""
+                        otaTv.text = "${hotLine}⚠️ ${e.message ?: "Lỗi kiểm tra cập nhật"}"
+                    }
                 }
             }
         }
@@ -880,8 +940,12 @@ class MainActivity : AppCompatActivity() {
                             OtaUpdater.openInstallPermissionSettings(this@MainActivity)
                         } else {
                             bar.progress = 100
-                            otaTv.text = "✅ Đã tải xong. Đang mở trình cài đặt..."
-                            OtaUpdater.installApk(this@MainActivity, file)
+                            val silent = OtaUpdater.installApk(this@MainActivity, file)
+                            otaTv.text = if (silent) {
+                                "✅ Đang tự động cài đặt bản mới (không cần thao tác)..."
+                            } else {
+                                "✅ Đã tải xong. Đang mở trình cài đặt..."
+                            }
                         }
                     }
                 } catch (e: Exception) {

@@ -1,7 +1,9 @@
 package com.thanhduy.lichtautphcm
 
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInstaller
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -99,7 +101,7 @@ object OtaUpdater {
             if (!resp.isSuccessful) {
                 throw IllegalStateException("Tải APK thất bại (HTTP ${resp.code})")
             }
-            val contentType = resp.header("Content-Type")?.lowercase() ?: ""
+            val contentType = resp.header("Content-Type")?.lowercase(Locale.US) ?: ""
             if (contentType.contains("text/html")) {
                 throw IllegalStateException("Link tải trả về trang HTML thay vì file APK. Kiểm tra lại Release trên GitHub.")
             }
@@ -175,7 +177,54 @@ object OtaUpdater {
         }
     }
 
-    fun installApk(context: Context, apkFile: File) {
+    fun installApk(context: Context, apkFile: File): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val silentStarted = runCatching {
+                installViaPackageInstaller(context, apkFile)
+                true
+            }.getOrDefault(false)
+            if (silentStarted) return true
+        }
+        installApkLegacy(context, apkFile)
+        return false
+    }
+
+    private fun installViaPackageInstaller(context: Context, apkFile: File) {
+        val installer = context.packageManager.packageInstaller
+        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+            setAppPackageName(context.packageName)
+            setSize(apkFile.length())
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+            }
+        }
+        val sessionId = installer.createSession(params)
+        val session = installer.openSession(sessionId)
+        try {
+            FileInputStream(apkFile).use { input ->
+                session.openWrite("base.apk", 0, apkFile.length()).use { output ->
+                    val buf = ByteArray(32 * 1024)
+                    var read: Int
+                    while (input.read(buf).also { read = it } != -1) {
+                        output.write(buf, 0, read)
+                    }
+                    session.fsync(output)
+                }
+            }
+            val callbackIntent = Intent(context, InstallResultReceiver::class.java)
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+            val pendingIntent = PendingIntent.getBroadcast(context, sessionId, callbackIntent, flags)
+            session.commit(pendingIntent.intentSender)
+        } finally {
+            session.close()
+        }
+    }
+
+    private fun installApkLegacy(context: Context, apkFile: File) {
         val uri = FileProvider.getUriForFile(
             context,
             "${context.packageName}.fileprovider",
