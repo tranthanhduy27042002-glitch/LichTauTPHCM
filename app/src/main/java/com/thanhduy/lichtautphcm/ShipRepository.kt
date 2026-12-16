@@ -309,7 +309,7 @@ object ShipRepository {
         val dualTomorrow = getVnHour() >= ParserConfig.current.dualSourceTomorrowHour
 
         val pilotcoDeferred = async(Dispatchers.IO) {
-            runCatching { fetchPilotcoMultiDay(todayKey, tomorrowKey, includeTomorrow = dualTomorrow) }
+            runCatching { PilotcoRepository.fetchSchedules(todayKey, tomorrowKey, includeTomorrow = dualTomorrow) }
         }
         val cangvuDeferred = async(Dispatchers.IO) {
             runCatching { fetchCangVuDirect(todayKey, tomorrowKey, includeTomorrow = true) }
@@ -1170,72 +1170,6 @@ object ShipRepository {
         }
 
         return emptyList()
-    }
-
-    private fun fetchPilotcoMultiDay(
-        todayKey: String,
-        tomorrowKey: String,
-        includeTomorrow: Boolean
-    ): List<JSONObject> {
-        val html = downloadHtml(URL_PILOTCO)
-        val combined = mutableListOf<JSONObject>()
-        val seen = HashSet<String>()
-        val allowed = if (includeTomorrow) setOf(todayKey, tomorrowKey) else setOf(todayKey)
-
-        // Parse initial page: yesterday (e.g. 15/12) tables & rows are tagged with their true past date and strictly dropped!
-        val initialParsed = parseHtmlTables(html, "Hoa tiêu Miền Nam", defaultDateKey = todayKey)
-            .filter { allowed.contains(it.optString("dateKey")) }
-        appendUnique(combined, seen, initialParsed)
-
-        // If landing page had 0 Today ships (e.g., default view showed yesterday), follow explicit Today link/form
-        if (combined.none { it.optString("dateKey") == todayKey }) {
-            val doc = Jsoup.parse(html, URL_PILOTCO)
-            val todShort = formatDateShort(todayKey)
-            val todFull = formatDateFull(todayKey)
-            val todDash = formatDateDash(todayKey)
-            val todayLinks = doc.select("a[href]").filter { a ->
-                val t = a.text().lowercase(viLocale)
-                val href = a.attr("href")
-                href.isNotBlank() && !href.startsWith("#") && !href.startsWith("javascript") &&
-                    (t.contains(todShort) || t.contains(todFull) || t.contains("hôm nay") ||
-                        href.contains(todayKey) || href.contains(todFull) || href.contains(todDash))
-            }
-            for (a in todayLinks.take(2)) {
-                val url = a.absUrl("href").ifBlank { resolveUrl(URL_PILOTCO, a.attr("href")) }
-                if (url.startsWith("http") && url != URL_PILOTCO) {
-                    val subHtml = runCatching { downloadHtml(url) }.getOrNull() ?: continue
-                    if (htmlConfirmsDate(subHtml, todayKey)) {
-                        val parsedToday = parseHtmlTables(subHtml, "Hoa tiêu Miền Nam", defaultDateKey = todayKey, preferDefaultDate = false)
-                            .filter { it.optString("dateKey") == todayKey }
-                        if (parsedToday.isNotEmpty()) {
-                            appendUnique(combined, seen, parsedToday)
-                            break
-                        }
-                    }
-                }
-            }
-            if (combined.none { it.optString("dateKey") == todayKey }) {
-                val yesterdayKey = getVnDateKey(-1)
-                for (formHtml in submitFormCandidatesForDate(doc, URL_PILOTCO, todayKey, yesterdayKey)) {
-                    if (htmlConfirmsDate(formHtml, todayKey)) {
-                        val parsedToday = parseHtmlTables(formHtml, "Hoa tiêu Miền Nam", defaultDateKey = todayKey, preferDefaultDate = false)
-                            .filter { it.optString("dateKey") == todayKey }
-                        if (parsedToday.isNotEmpty()) {
-                            appendUnique(combined, seen, parsedToday)
-                            break
-                        }
-                    }
-                }
-            }
-        }
-
-        // Only query Tomorrow from Hoa tiêu from 15:00 onwards, and ONLY add if Tomorrow genuinely exists!
-        if (includeTomorrow && combined.none { it.optString("dateKey") == tomorrowKey }) {
-            val tomList = tryFetchTomorrowFromPage(html, URL_PILOTCO, "Hoa tiêu Miền Nam", combined, todayKey, tomorrowKey)
-                .filter { it.optString("dateKey") == tomorrowKey }
-            appendUnique(combined, seen, tomList)
-        }
-        return combined.filter { allowed.contains(it.optString("dateKey")) }
     }
 
     private fun fetchCangVuDirect(
@@ -2668,27 +2602,7 @@ object ShipRepository {
             findPageDefaultDate(doc, contextWindow) ?: defaultDateKey
         }
 
-        val isPilotcoSource = sourceName == "Hoa tiêu Miền Nam"
-        val yesterdayKey = getVnDateKey(-1)
-        val tomorrowKey = getVnDateKey(1)
-        val pageBodyText = doc.body()?.text().orEmpty()
-        val pageMentionsYesterday = isPilotcoSource && (
-            pageBodyText.contains(formatDateFull(yesterdayKey)) ||
-                pageBodyText.contains(formatDateDash(yesterdayKey)) ||
-                pageBodyText.contains(formatDateShort(yesterdayKey)) ||
-                pageBodyText.contains(yesterdayKey)
-            )
-        val pageMentionsTomorrow = isPilotcoSource && (
-            pageBodyText.contains(formatDateFull(tomorrowKey)) ||
-                pageBodyText.contains(formatDateDash(tomorrowKey)) ||
-                pageBodyText.contains(formatDateShort(tomorrowKey)) ||
-                pageBodyText.contains(tomorrowKey)
-            )
-
-        // Carries resolved date across sibling tables in document order (e.g., Tàu vào 15/12 -> Tàu rời 15/12 -> Tàu dời 15/12!)
         var lastTableEffectiveDate: String? = null
-        val emittedTodayTypesOnPilotco = HashSet<String>()
-        var inTrailingYesterdayCycle = false
 
         for (table in doc.select("table")) {
             val rawRows = runCatching { getDirectTableRows(table) }.getOrDefault(emptyList())
@@ -2720,26 +2634,6 @@ object ShipRepository {
             if (!preferDefaultDate && isTableInsideHiddenInactivePane(table)) {
                 if (resolvedTableSignal == null || resolvedTableSignal < todayKey) {
                     continue
-                }
-            }
-
-            // Guard B (Pilotco duplicate-cycle blocker): When page displays both Today (16/12) and Yesterday (15/12),
-            // if a second cycle of (Tàu vào / Tàu rời / Tàu dời) begins without an explicit >= todayKey date, skip entire cycle!
-            if (!preferDefaultDate && isPilotcoSource && pageMentionsYesterday) {
-                if (resolvedTableSignal != null && resolvedTableSignal >= todayKey) {
-                    inTrailingYesterdayCycle = false
-                } else if (resolvedTableSignal != null && resolvedTableSignal < todayKey) {
-                    inTrailingYesterdayCycle = true
-                    lastTableEffectiveDate = resolvedTableSignal
-                    continue
-                } else {
-                    val tType = effectiveTableType
-                    val cycleRestarted = tType != null && emittedTodayTypesOnPilotco.contains(tType) && !pageMentionsTomorrow
-                    if (inTrailingYesterdayCycle || cycleRestarted) {
-                        inTrailingYesterdayCycle = true
-                        lastTableEffectiveDate = yesterdayKey
-                        continue
-                    }
                 }
             }
 
@@ -2785,8 +2679,6 @@ object ShipRepository {
                         lastSttNumInSection = 0
                         if (!preferDefaultDate) {
                             lastTableEffectiveDate = dk
-                            if (isPilotcoSource && dk < todayKey) inTrailingYesterdayCycle = true
-                            else if (isPilotcoSource && dk >= todayKey) inTrailingYesterdayCycle = false
                         }
                     }
                     lastRowWasHeader = false
@@ -2819,8 +2711,6 @@ object ShipRepository {
                         lastSttNumInSection = 0
                         if (!preferDefaultDate) {
                             lastTableEffectiveDate = dk
-                            if (isPilotcoSource && dk < todayKey) inTrailingYesterdayCycle = true
-                            else if (isPilotcoSource && dk >= todayKey) inTrailingYesterdayCycle = false
                         }
                     }
                     headers = if (lastRowWasHeader && rawCells.size < headers.size) {
@@ -2953,20 +2843,6 @@ object ShipRepository {
                 val explicitType = currentType ?: colType ?: headerType ?: rowPhraseType
                 val finalType = explicitType ?: routeType ?: "in"
 
-                // Mid-table STT (`N.`) reset guard on Pilotco: if row numbering restarts at 1 after >= 3 ships
-                // under the same movement type on a page mentioning yesterday (and not tomorrow), remaining rows belong to yesterday!
-                val rowSttNum = rawCells[0].trim().removeSuffix(".").toIntOrNull()
-                if (!preferDefaultDate && isPilotcoSource && pageMentionsYesterday && !pageMentionsTomorrow &&
-                    rowSttNum != null && rowSttNum == 1 && lastSttNumInSection >= 3 && currentDate == todayKey
-                ) {
-                    currentDate = yesterdayKey
-                    lastTableEffectiveDate = yesterdayKey
-                    inTrailingYesterdayCycle = true
-                }
-                if (rowSttNum != null && rowSttNum > 0) {
-                    lastSttNumInSection = rowSttNum
-                }
-
                 val extractedRowDate = extractRowDateKey(alignedHeaders, rawCells, finalType, validWindow)
                 // Strictly prevent yesterday / recent past rows from leaking into Today or Tomorrow!
                 if (extractedRowDate != null && (recentPastSet.contains(extractedRowDate) || extractedRowDate < todayKey)) {
@@ -3028,9 +2904,6 @@ object ShipRepository {
                 if (seen.add(buildDedupKey(item))) {
                     result.add(item)
                     lastShipInTable = item
-                    if (isPilotcoSource && finalDateKey == todayKey) {
-                        emittedTodayTypesOnPilotco.add(finalType)
-                    }
                 }
             }
         }

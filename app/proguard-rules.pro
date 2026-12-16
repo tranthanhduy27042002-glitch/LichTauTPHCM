@@ -1,6 +1,8 @@
 -keep class com.thanhduy.lichtautphcm.MainActivity { *; }
 -keep class com.thanhduy.lichtautphcm.InstallResultReceiver { *; }
 -keep class com.thanhduy.lichtautphcm.ShipRepository { *; }
+-keep class com.thanhduy.lichtautphcm.PilotcoRepository { *; }
+-keep class com.thanhduy.lichtautphcm.PilotcoRepository$* { *; }
 -keep class com.thanhduy.lichtautphcm.OtaUpdater { *; }
 -keep class com.thanhduy.lichtautphcm.ParserConfig { *; }
 -keep class com.thanhduy.lichtautphcm.ParserConfig$* { *; }

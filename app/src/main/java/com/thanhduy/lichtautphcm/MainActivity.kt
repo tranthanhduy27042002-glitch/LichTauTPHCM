@@ -62,8 +62,8 @@ class MainActivity : AppCompatActivity() {
 
     private companion object {
         const val PREFS = "lich_tau_prefs"
-        const val K_CACHE = "ship_cache_v17"
-        const val K_TIME_HIST = "ship_time_hist_v1"
+        const val K_CACHE = "ship_cache_v18"
+        const val K_TIME_HIST = "ship_time_hist_v2"
         const val K_LAST_OTA_CHECK = "last_ota_check_ms"
         const val K_REPO = "ota_repo_v1"
         const val K_LIGHT = "light_theme_v1"
@@ -776,7 +776,8 @@ class MainActivity : AppCompatActivity() {
         val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         // Clean up any legacy cache keys so old yesterday Hoa tiêu data is completely wiped
         val ed = prefs.edit()
-        for (v in 1..16) ed.remove("ship_cache_v$v")
+        for (v in 1..17) ed.remove("ship_cache_v$v")
+        ed.remove("ship_time_hist_v1")
         ed.apply()
 
         val raw = prefs.getString(K_CACHE, null)
@@ -1980,7 +1981,8 @@ class MainActivity : AppCompatActivity() {
             setTextColor(colText)
         })
         infoCard.addView(TextView(this).apply {
-            text = "Phiên bản: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}) • Phát triển: by ThanhDuy2k2"
+            text = "Phiên bản: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}) • Phát triển: by ThanhDuy2k2\n" +
+                "Hoa tiêu: ${PilotcoRepository.lastSyncReport}"
             textSize = 12f
             setTextColor(colMuted)
             setPadding(0, dp(5), 0, 0)
