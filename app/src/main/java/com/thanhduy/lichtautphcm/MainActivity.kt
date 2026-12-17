@@ -172,6 +172,15 @@ class MainActivity : Activity() {
     private val colYellow get() = Color.parseColor(if (isLight) "#CA8A04" else "#FACC15")
     private val colRed = Color.parseColor("#EF4444")
 
+    private fun routeHighlightColor(type: String, isCancelled: Boolean): Int {
+        if (isCancelled) return colRed
+        return when (type) {
+            "out" -> Color.parseColor(if (isLight) "#0369A1" else "#7DD3FC")
+            "move" -> Color.parseColor(if (isLight) "#7E22CE" else "#D8B4FE")
+            else -> Color.parseColor(if (isLight) "#15803D" else "#86EFAC")
+        }
+    }
+
     private val searchDebounce = Runnable { renderShips() }
 
     private var timeReceiverRegistered = false
@@ -773,13 +782,14 @@ class MainActivity : Activity() {
                 }
                 statDots[k]?.alpha = 1f
             } else {
-                card.background = bgBox(colCard, colBorder, 1, 10)
-                statLabels[k]?.setTextColor(colMuted)
+                val subtleStroke = Color.argb(if (isLight) 70 else 80, Color.red(accent), Color.green(accent), Color.blue(accent))
+                card.background = bgBox(colCard, subtleStroke, 1, 10)
+                statLabels[k]?.setTextColor(colText)
                 statNums[k]?.apply {
                     setTextColor(colText)
                     background = bgBox(badgeIdleBg, radiusDp = 8)
                 }
-                statDots[k]?.alpha = 0.7f
+                statDots[k]?.alpha = 0.9f
             }
         }
     }
@@ -1691,7 +1701,8 @@ class MainActivity : Activity() {
         val nameTv: TextView,
         val etaTv: TextView,
         val rescheduleTv: TextView,
-        val metaTv: TextView
+        val routeTv: TextView,
+        val specTv: TextView
     )
 
     private inner class ShipAdapter : BaseAdapter() {
@@ -1749,16 +1760,23 @@ class MainActivity : Activity() {
                 }
                 inner.addView(rescheduleTv)
 
-                val metaTv = TextView(this@MainActivity).apply {
-                    textSize = 12f
-                    setPadding(0, dp(4), 0, 0)
-                    setLineSpacing(dp(2).toFloat(), 1f)
+                val routeTv = TextView(this@MainActivity).apply {
+                    textSize = 12.5f
+                    setTypeface(null, Typeface.BOLD)
+                    setPadding(dp(8), dp(3), dp(8), dp(3))
+                    layoutParams = LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(5) }
                 }
-                inner.addView(metaTv)
+                inner.addView(routeTv)
+
+                val specTv = TextView(this@MainActivity).apply {
+                    textSize = 11.5f
+                    setPadding(0, dp(4), 0, 0)
+                }
+                inner.addView(specTv)
                 outer.addView(stripe)
                 outer.addView(inner)
 
-                holder = ShipViewHolder(outer, stripe, nameTv, etaTv, rescheduleTv, metaTv)
+                holder = ShipViewHolder(outer, stripe, nameTv, etaTv, rescheduleTv, routeTv, specTv)
                 outer.tag = holder
                 view = outer
             } else {
@@ -1849,18 +1867,35 @@ class MainActivity : Activity() {
                 holder.rescheduleTv.visibility = View.GONE
             }
 
-            val metaLines = mutableListOf<String>()
             val route = ship.optString("route").trim()
             val spec = ship.optString("spec").trim()
-            if (route.isNotBlank()) metaLines.add("⚓ $route")
-            if (spec.isNotBlank()) metaLines.add("📏 $spec")
 
-            if (metaLines.isEmpty()) {
-                holder.metaTv.visibility = View.GONE
+            if (route.isBlank()) {
+                holder.routeTv.visibility = View.GONE
             } else {
-                holder.metaTv.visibility = View.VISIBLE
-                holder.metaTv.text = metaLines.joinToString("\n")
-                holder.metaTv.setTextColor(colMuted)
+                val actionTag = when (type) {
+                    "out" -> "Rời"
+                    "move" -> "Dời"
+                    else -> "Cập"
+                }
+                val routeAccent = if (isCancelled) colRed else normalCol
+                val routeTextCol = routeHighlightColor(type, isCancelled)
+                val routeBg = (holder.routeTv.background as? GradientDrawable) ?: bgBox(Color.TRANSPARENT, radiusDp = 7).also {
+                    holder.routeTv.background = it
+                }
+                routeBg.setColor(Color.argb(if (isLight) 20 else 28, Color.red(routeAccent), Color.green(routeAccent), Color.blue(routeAccent)))
+                routeBg.setStroke(dp(1), Color.argb(if (isLight) 80 else 95, Color.red(routeAccent), Color.green(routeAccent), Color.blue(routeAccent)))
+                holder.routeTv.text = "⚓ $actionTag: $route"
+                holder.routeTv.setTextColor(routeTextCol)
+                holder.routeTv.visibility = View.VISIBLE
+            }
+
+            if (spec.isBlank()) {
+                holder.specTv.visibility = View.GONE
+            } else {
+                holder.specTv.text = "📏 $spec"
+                holder.specTv.setTextColor(colMuted)
+                holder.specTv.visibility = View.VISIBLE
             }
             return view
         }
@@ -2063,19 +2098,36 @@ class MainActivity : Activity() {
             root.addView(metricsRow, mlp(10))
         }
 
-        // 4. Route Highlight Card
+        // 4. Route Highlight Card (accent-tinted to match Cập / Rời / Dời)
         if (route.isNotBlank()) {
-            val routeCard = makeDialogSectionCard()
+            val routeAccent = if (isCancelled) colRed else typeColor
+            val routeTextCol = routeHighlightColor(type, isCancelled)
+            val routeTitle = when (type) {
+                "out" -> "⚓ Cảng rời bến"
+                "move" -> "⚓ Tuyến dời cảng"
+                else -> "⚓ Cảng cập bến"
+            }
+            val routeCard = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                background = bgBox(
+                    Color.argb(if (isLight) 20 else 28, Color.red(routeAccent), Color.green(routeAccent), Color.blue(routeAccent)),
+                    Color.argb(if (isLight) 105 else 120, Color.red(routeAccent), Color.green(routeAccent), Color.blue(routeAccent)),
+                    1,
+                    12
+                )
+            }
             routeCard.addView(TextView(this).apply {
-                text = "⚓ Tuyến / Cầu bến"
+                text = routeTitle
                 textSize = 11f
-                setTextColor(colMuted)
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(routeAccent)
             })
             routeCard.addView(TextView(this).apply {
                 text = route
-                textSize = 14f
+                textSize = 15f
                 setTypeface(null, Typeface.BOLD)
-                setTextColor(colText)
+                setTextColor(routeTextCol)
                 setPadding(0, dp(3), 0, 0)
             })
             root.addView(routeCard, mlp(10))
