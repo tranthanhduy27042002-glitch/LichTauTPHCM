@@ -81,6 +81,7 @@ class MainActivity : Activity() {
         mainHandler.post {
             if (isActivityAlive()) {
                 isSyncing = false
+                isSyncingTomorrow = false
                 isProbingTomorrow = false
                 updateSyncButtonAppearance(SYNC_ERROR)
                 val msg = throwable.message?.take(120) ?: throwable.javaClass.simpleName
@@ -109,6 +110,8 @@ class MainActivity : Activity() {
     private var searchQueryNorm = ""
     private var isLight = false
     private var isSyncing = false
+    private var isSyncingTomorrow = false
+    private var syncSessionToken = 0
     private var isProbingTomorrow = false
     private var tomorrowWebProbedDate = ""
     private var syncUiState = SYNC_IDLE
@@ -243,6 +246,8 @@ class MainActivity : Activity() {
         // Immediately purge any stale yesterday entries from memory & cache
         purgeYesterdayFromState()
         renderShips()
+        syncSessionToken++
+        isSyncingTomorrow = false
         if (!isSyncing) {
             triggerSync()
         }
@@ -500,7 +505,7 @@ class MainActivity : Activity() {
             val tomKey = ShipRepository.getVnDateKey(1)
             selectedDateKey = tomKey
             renderShips()
-            if (!isSyncing && !isProbingTomorrow) {
+            if (!isSyncing && !isSyncingTomorrow && !isProbingTomorrow) {
                 val hasCvTom = cachedShips.any { it.optString("dateKey") == tomKey }
                 if (!hasCvTom && tomorrowWebProbedDate != tomKey) {
                     probeTomorrowViaWebView(tomKey)
@@ -1061,12 +1066,22 @@ class MainActivity : Activity() {
         if (isSyncing) return
         destroyHiddenScraper()
         currentTodayKey = ShipRepository.getVnDateKey(0)
-        if (selectedDateKey != currentTodayKey && selectedDateKey != ShipRepository.getVnDateKey(1)) {
-            selectedDateKey = currentTodayKey
+        val todayKeySnap = currentTodayKey
+        val tomKeySnap = ShipRepository.getVnDateKey(1)
+        if (selectedDateKey != todayKeySnap && selectedDateKey != tomKeySnap) {
+            selectedDateKey = todayKeySnap
         }
+
+        val mySyncToken = ++syncSessionToken
         isSyncing = true
+        isSyncingTomorrow = false
         updateSyncButtonAppearance(SYNC_LOADING)
         val repo = getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(K_REPO, DEFAULT_REPO) ?: DEFAULT_REPO
+
+        // Snapshot existing cached Tomorrow ships so Today's instant Phase-1 render never flickers Tomorrow to (0)
+        val cachedTomorrowSnapshot = cachedShips
+            .filter { it.optString("dateKey") == tomKeySnap }
+            .map { JSONObject(it.toString()) }
 
         // Battery-friendly throttled hot-rule check (max once every 30 min automatically)
         if (ParserConfig.shouldAutoRefresh(this)) {
@@ -1087,39 +1102,90 @@ class MainActivity : Activity() {
         }
 
         scope.launch(Dispatchers.IO) {
-            val res = try {
-                ShipRepository.fetchAllConcurrent()
+            // ===== PHASE 1: PRIORITY TODAY SYNC (1 fast HTTP GET -> render Today immediately!) =====
+            val bundle = try {
+                ShipRepository.fetchTodayPriority(todayKeySnap, tomKeySnap)
             } catch (e: Throwable) {
-                JSONObject().apply {
-                    put("updatedAt", ShipRepository.nowVnTime())
-                    put("syncedDateKey", currentTodayKey)
-                    put("rawCangVuCount", 0)
-                    put("rawCangVuTomorrowCount", 0)
-                    put("ships", JSONArray())
-                    put("errors", JSONArray().put(e.message ?: "Lỗi kết nối mạng"))
+                ShipRepository.TodaySyncBundle(
+                    todayKey = todayKeySnap,
+                    tomorrowKey = tomKeySnap,
+                    todayShips = emptyList(),
+                    earlyTomorrowShips = emptyList(),
+                    activeUrl = ShipRepository.URL_CANGVU,
+                    activeHtml = "",
+                    activeDoc = null,
+                    errorMessage = e.message ?: "Lỗi kết nối mạng"
+                )
+            }
+
+            val phase1Tomorrow = if (bundle.earlyTomorrowShips.isNotEmpty()) {
+                bundle.earlyTomorrowShips
+            } else {
+                cachedTomorrowSnapshot
+            }
+            val phase1Payload = ShipRepository.buildSyncPayload(
+                todayKey = todayKeySnap,
+                tomorrowKey = tomKeySnap,
+                shipsList = bundle.todayShips + phase1Tomorrow,
+                errorMessage = bundle.errorMessage
+            )
+            runCatching { applyTimeChangeTracking(phase1Payload) }
+
+            val needsPhase2Tomorrow = bundle.errorMessage == null &&
+                bundle.earlyTomorrowShips.isEmpty() &&
+                bundle.activeDoc != null
+
+            mainHandler.post {
+                if (!isActivityAlive() || syncSessionToken != mySyncToken) return@post
+                lastSyncMillis = System.currentTimeMillis()
+                isSyncing = false
+                isSyncingTomorrow = needsPhase2Tomorrow
+                applySyncResult(phase1Payload)
+                scheduleNextAutoSync()
+
+                val hasToday = bundle.todayShips.isNotEmpty()
+                updateSyncButtonAppearance(if (hasToday || cachedShips.isNotEmpty()) SYNC_SUCCESS else SYNC_ERROR)
+
+                if (!hasToday && bundle.errorMessage == null) {
+                    scrapeCangVuBg(phase1Payload)
+                } else if (!needsPhase2Tomorrow) {
+                    val hasCvTom = cachedShips.any { it.optString("dateKey") == tomKeySnap }
+                    if (selectedDateKey == tomKeySnap && !hasCvTom && !isProbingTomorrow && tomorrowWebProbedDate != tomKeySnap) {
+                        probeTomorrowViaWebView(tomKeySnap)
+                    }
                 }
             }
 
-            runCatching { applyTimeChangeTracking(res) }
+            // ===== PHASE 2: NON-BLOCKING TOMORROW SYNC (reuses Phase 1 DOM, zero extra Today GET!) =====
+            if (needsPhase2Tomorrow && syncSessionToken == mySyncToken) {
+                val tomShips = runCatching { ShipRepository.fetchTomorrowFromBundle(bundle) }.getOrDefault(emptyList())
+                if (syncSessionToken != mySyncToken) return@launch
 
-            mainHandler.post {
-                if (!isActivityAlive()) return@post
-                lastSyncMillis = System.currentTimeMillis()
-                applySyncResult(res)
-                isSyncing = false
-                scheduleNextAutoSync()
+                val finalPayload = if (tomShips.isNotEmpty()) {
+                    val p2 = ShipRepository.buildSyncPayload(
+                        todayKey = todayKeySnap,
+                        tomorrowKey = tomKeySnap,
+                        shipsList = bundle.todayShips + tomShips,
+                        errorMessage = null
+                    )
+                    runCatching { applyTimeChangeTracking(p2) }
+                    p2
+                } else {
+                    null
+                }
 
-                val hasShips = (res.optJSONArray("ships")?.length() ?: 0) > 0
-                updateSyncButtonAppearance(if (hasShips) SYNC_SUCCESS else SYNC_ERROR)
-
-                val tomKey = ShipRepository.getVnDateKey(1)
-                val hasCvTomorrow = res.optInt("rawCangVuTomorrowCount", 0) > 0 ||
-                    cachedShips.any { it.optString("dateKey") == tomKey }
-
-                if (res.optInt("rawCangVuCount", 0) == 0) {
-                    scrapeCangVuBg(res)
-                } else if (selectedDateKey == tomKey && !hasCvTomorrow && !isProbingTomorrow && tomorrowWebProbedDate != tomKey) {
-                    probeTomorrowViaWebView(tomKey)
+                mainHandler.post {
+                    if (!isActivityAlive() || syncSessionToken != mySyncToken) return@post
+                    isSyncingTomorrow = false
+                    if (finalPayload != null) {
+                        applySyncResult(finalPayload)
+                    } else {
+                        renderShips()
+                    }
+                    val hasCvTom = cachedShips.any { it.optString("dateKey") == tomKeySnap }
+                    if (selectedDateKey == tomKeySnap && !hasCvTom && !isProbingTomorrow && tomorrowWebProbedDate != tomKeySnap) {
+                        probeTomorrowViaWebView(tomKeySnap)
+                    }
                 }
             }
         }
@@ -1541,7 +1607,11 @@ class MainActivity : Activity() {
         val tomorrowCount = allShips.count { it.optString("dateKey") == tomorrowKey }
 
         btnToday.text = "Hôm nay ${ShipRepository.formatDateShort(todayKey)} ($todayCount)"
-        btnTomorrow.text = "Ngày mai ${ShipRepository.formatDateShort(tomorrowKey)} ($tomorrowCount)"
+        btnTomorrow.text = if (isSyncingTomorrow && tomorrowCount == 0) {
+            "Ngày mai ${ShipRepository.formatDateShort(tomorrowKey)} (⟳)"
+        } else {
+            "Ngày mai ${ShipRepository.formatDateShort(tomorrowKey)} ($tomorrowCount)"
+        }
 
         val isToday = selectedDateKey == todayKey
         btnToday.background = bgBox(if (isToday) colBlueBtn else colCard, if (isToday) colAccent else colBorder, if (isToday) 2 else 1, 10)
@@ -1601,7 +1671,7 @@ class MainActivity : Activity() {
                 "Ngày mai (${ShipRepository.formatDateShort(selectedDateKey)})"
             }
             emptyTv.text = when {
-                isSyncing || isProbingTomorrow -> "Đang kiểm tra lịch tàu $dayName..."
+                isSyncing || (selectedDateKey != currentTodayKey && (isSyncingTomorrow || isProbingTomorrow)) -> "Đang tải lịch tàu $dayName..."
                 searchQueryNorm.isNotBlank() -> "Không tìm thấy tên tàu phù hợp."
                 selectedDateKey != currentTodayKey ->
                     "Chưa có dữ liệu lịch tàu từ Cảng vụ cho $dayName.\nNhấn Đồng bộ để kiểm tra lại."

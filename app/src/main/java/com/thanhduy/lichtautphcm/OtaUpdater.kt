@@ -16,6 +16,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.zip.ZipFile
 
 object OtaUpdater {
 
@@ -132,7 +133,7 @@ object OtaUpdater {
                 tempFile.delete()
                 throw IllegalStateException("Tải xuống bị gián đoạn ($downloadedBytes/$totalBytes bytes)")
             }
-            if (downloadedBytes < 500_000L) {
+            if (downloadedBytes < 80_000L) {
                 tempFile.delete()
                 throw IllegalStateException("File APK quá nhỏ hoặc bị lỗi (${downloadedBytes / 1024} KB)")
             }
@@ -141,7 +142,16 @@ object OtaUpdater {
             FileInputStream(tempFile).use { it.read(header) }
             val isZip = header[0] == 0x50.toByte() && header[1] == 0x4B.toByte() &&
                 header[2] == 0x03.toByte() && header[3] == 0x04.toByte()
-            if (!isZip) {
+            val hasApkEntries = if (isZip) {
+                runCatching {
+                    ZipFile(tempFile).use { zf ->
+                        zf.getEntry("AndroidManifest.xml") != null && zf.getEntry("classes.dex") != null
+                    }
+                }.getOrDefault(false)
+            } else {
+                false
+            }
+            if (!hasApkEntries) {
                 tempFile.delete()
                 throw IllegalStateException("File tải về không đúng định dạng APK hợp lệ")
             }
