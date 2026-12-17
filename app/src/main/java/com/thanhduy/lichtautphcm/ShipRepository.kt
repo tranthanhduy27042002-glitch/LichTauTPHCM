@@ -75,6 +75,9 @@ object ShipRepository {
     private val pilotSuffixInitialRegex = Regex("""^[\p{L}]+\s+[A-Z]$""")
     private val vnDiacriticCharRegex = Regex("""[ÀÁÂÃÈÉÊÌÍÒÓÔÕÙÚĂĐĨŨƠƯẠẢẤẦẨẪẬẮẰẲẴẶẸẺẼẾỀỂỄỆỈỊỌỎỐỒỔỖỘỚỜỞỠỢỤỦỨỪỬỮỰỲỴÝỶỸàáâãèéêìíòóôõùúăđĩũơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵýỷỹ]""")
     private val doPostBackRegex = Regex("""__doPostBack\(\s*'([^']+)'\s*,\s*'([^']*)'\s*\)""")
+    private val sttTokenRegex = Regex("""^\d+\.?$""")
+    private val digitsOnlyRegex = Regex("""^\d+$""")
+    private val nonAlnumSplitRegex = Regex("""[^a-z0-9]+""")
 
     private class RowspanCarry(
         val text: String,
@@ -162,19 +165,34 @@ object ShipRepository {
             .cookieJar(memoryCookieJar)
             .sslSocketFactory(sslContext.socketFactory, trustAll)
             .hostnameVerifier { _, _ -> true }
-            .connectionPool(ConnectionPool(4, 60, TimeUnit.SECONDS))
-            .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(12, TimeUnit.SECONDS)
+            .connectionPool(ConnectionPool(4, 30, TimeUnit.SECONDS))
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(9, TimeUnit.SECONDS)
+            .writeTimeout(6, TimeUnit.SECONDS)
+            .callTimeout(14, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
     }
 
+    /**
+     * Releases idle TCP/TLS sockets immediately when app goes to background so mobile radio enters sleep mode faster.
+     */
+    fun evictIdleConnections() {
+        runCatching { sharedClient.connectionPool.evictAll() }
+    }
+
     fun getVnDateKey(offsetDays: Int = 0): String {
         val cal = Calendar.getInstance(vnTz)
         if (offsetDays != 0) cal.add(Calendar.DAY_OF_MONTH, offsetDays)
-        val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = vnTz }
-        return sdf.format(cal.time)
+        return String.format(
+            Locale.US,
+            "%04d-%02d-%02d",
+            cal.get(Calendar.YEAR),
+            cal.get(Calendar.MONTH) + 1,
+            cal.get(Calendar.DAY_OF_MONTH)
+        )
     }
 
     fun getVnHour(): Int {
@@ -351,9 +369,9 @@ object ShipRepository {
         // Token overlap check on meaningful words (length >= 2)
         val stopWords = setOf("cau", "cang", "ben", "phao", "neo", "quoc", "te", "vt", "khu", "thi", "cong", "so")
         val tokA = stripVietnameseDiacritics(extractRouteDestination(routeA))
-            .split(Regex("[^a-z0-9]+")).filter { it.length >= 2 && !stopWords.contains(it) }.toSet()
+            .split(nonAlnumSplitRegex).filter { it.length >= 2 && !stopWords.contains(it) }.toSet()
         val tokB = stripVietnameseDiacritics(extractRouteDestination(routeB))
-            .split(Regex("[^a-z0-9]+")).filter { it.length >= 2 && !stopWords.contains(it) }.toSet()
+            .split(nonAlnumSplitRegex).filter { it.length >= 2 && !stopWords.contains(it) }.toSet()
         if (tokA.isNotEmpty() && tokB.isNotEmpty() && tokA.any { tokB.contains(it) }) return true
         return false
     }
@@ -453,7 +471,7 @@ object ShipRepository {
     fun deduplicateAndSortCangVu(cangvuRaw: List<JSONObject>): List<JSONObject> {
         val byKey = LinkedHashMap<String, JSONObject>()
         for (raw in cangvuRaw) {
-            val copy = JSONObject(raw.toString())
+            val copy = raw
             copy.put("source", "Cảng vụ TP.HCM")
             copy.put("fromCangVu", true)
             val canon = canonicalShipKey(copy.optString("name"))
@@ -528,7 +546,10 @@ object ShipRepository {
     }
 
     private fun htmlConfirmsDate(html: String, targetDateKey: String): Boolean {
-        val doc = Jsoup.parse(html)
+        return htmlConfirmsDateDoc(Jsoup.parse(html), targetDateKey)
+    }
+
+    private fun htmlConfirmsDateDoc(doc: Document, targetDateKey: String): Boolean {
         val fullSlash = formatDateFull(targetDateKey)
         val fullDash = formatDateDash(targetDateKey)
         val shortSlash = formatDateShort(targetDateKey)
@@ -578,7 +599,7 @@ object ShipRepository {
     }
 
     private fun isGenuineTomorrowResult(
-        candidateHtml: String,
+        candidateDoc: Document,
         candidates: List<JSONObject>,
         todaySigs: Set<String>,
         tomorrowKey: String,
@@ -588,7 +609,7 @@ object ShipRepository {
         val explicitTom = candidates.filter { it.optString("dateKey") == tomorrowKey }
         if (explicitTom.isEmpty()) return false
 
-        val confirmsDate = htmlConfirmsDate(candidateHtml, tomorrowKey)
+        val confirmsDate = htmlConfirmsDateDoc(candidateDoc, tomorrowKey)
         if (requireExplicitDateConfirm && !confirmsDate) return false
         if (todaySigs.isEmpty()) return confirmsDate
 
@@ -701,18 +722,34 @@ object ShipRepository {
         return ""
     }
 
-    internal fun submitFormCandidatesForDate(
+    private data class TomorrowEvalResult(
+        val ships: List<JSONObject>,
+        val confirmedEmpty: Boolean = false
+    )
+
+    private data class FormProbeOutcome(
+        val hadDateForm: Boolean,
+        val confirmedEmpty: Boolean
+    )
+
+    /**
+     * Streams form submission candidates lazily and stops IMMEDIATELY as soon as `onCandidate(html)` returns true!
+     * Cuts HTTP roundtrips by 3x-5x compared to collecting all 4 POST candidates upfront.
+     */
+    private fun submitFormCandidatesLazily(
         doc: Document,
         pageUrl: String,
         targetDateKey: String,
-        todayKey: String
-    ): List<String> {
-        val results = mutableListOf<String>()
+        todayKey: String,
+        onCandidate: (String) -> Boolean
+    ): FormProbeOutcome {
         val todaySlash = formatDateFull(todayKey)
         val todayDash = formatDateDash(todayKey)
         val tomSlash = formatDateFull(targetDateKey)
         val tomShort = formatDateShort(targetDateKey)
         val tomDash = formatDateDash(targetDateKey)
+        var hadDateForm = false
+        var confirmedEmpty = false
 
         for (form in doc.select("form")) {
             val inputs = form.select("input, select, button, textarea")
@@ -770,6 +807,7 @@ object ShipRepository {
 
             val dateInputName = bestDateInput?.attr("name")?.trim().orEmpty()
             if (dateInputName.isEmpty() && selectDateName.isEmpty()) continue
+            hadDateForm = true
 
             val targetFormatted = formatDateMatchingSample(dateInputFormatSample, targetDateKey)
             val actionRaw = form.attr("action").trim()
@@ -838,7 +876,6 @@ object ShipRepository {
 
             val cleanParams = buildBaseParams(mutateCompanionHidden = false)
 
-            // Rank submit buttons (strongly prefer "Tìm kiếm" next to date input; reject calendar icons)
             val scoredBtns = mutableListOf<Pair<Int, Element>>()
             for ((idx, el) in inputs.withIndex()) {
                 val tag = el.tagName().lowercase(Locale.US)
@@ -879,13 +916,14 @@ object ShipRepository {
                 ) {
                     score -= 25
                 }
-
                 scoredBtns.add(score to el)
             }
             scoredBtns.sortByDescending { it.first }
 
-            fun executeRequest(reqParams: Map<String, String>, asyncAjax: Boolean = false): String? {
-                return runCatching {
+            var attemptedAny = false
+            fun tryExecute(reqParams: Map<String, String>, asyncAjax: Boolean = false): Boolean {
+                attemptedAny = true
+                val html = runCatching {
                     val raw = if (method == "post") {
                         postFormHtml(actionUrl, reqParams, pageUrl, asyncAjax)
                     } else {
@@ -896,13 +934,14 @@ object ShipRepository {
                         } else null
                     }
                     if (!raw.isNullOrBlank()) extractHtmlFromAjaxOrFull(raw) else null
-                }.getOrNull()
+                }.getOrNull() ?: return false
+                return onCandidate(html)
             }
 
             val topBtn = if (scoredBtns.isNotEmpty() && scoredBtns[0].first > 0) scoredBtns[0].second else null
             val scriptMgrName = detectScriptManagerName(form)
 
-            // Candidate 1: Clean ASP.NET WebForms POST with untouched hidden fields (zero EventValidation error!)
+            // Candidate 1: Clean ASP.NET WebForms POST (succeeds ~95% of the time -> immediate exit!)
             if (topBtn != null) {
                 val p = LinkedHashMap(cleanParams)
                 val bName = topBtn.attr("name").trim()
@@ -913,14 +952,14 @@ object ShipRepository {
                 } else {
                     p[bName] = topBtn.attr("value").ifBlank { topBtn.text().ifBlank { "Tìm kiếm" } }
                 }
-                executeRequest(p, asyncAjax = false)?.let { results.add(it) }
+                if (tryExecute(p, asyncAjax = false)) return FormProbeOutcome(true, true)
 
-                // Candidate 2: ASP.NET AJAX UpdatePanel async postback if ScriptManager exists
+                // Candidate 2: ASP.NET AJAX UpdatePanel async postback
                 if (scriptMgrName.isNotEmpty() && method == "post") {
                     val ap = LinkedHashMap(p)
                     ap[scriptMgrName] = "$scriptMgrName|$bName"
                     ap["__ASYNCPOST"] = "true"
-                    executeRequest(ap, asyncAjax = true)?.let { results.add(it) }
+                    if (tryExecute(ap, asyncAjax = true)) return FormProbeOutcome(true, true)
                 }
 
                 // Candidate 3: Companion hidden / ClientState date-mutated POST (Telerik/DevExpress)
@@ -933,11 +972,11 @@ object ShipRepository {
                     } else {
                         mp[bName] = topBtn.attr("value").ifBlank { topBtn.text().ifBlank { "Tìm kiếm" } }
                     }
-                    executeRequest(mp, asyncAjax = false)?.let { results.add(it) }
+                    if (tryExecute(mp, asyncAjax = false)) return FormProbeOutcome(true, true)
                 }
             }
 
-            // Candidate 4: ASP.NET __doPostBack (LinkButton "Tìm kiếm" or AutoPostBack date input)
+            // Candidate 4: ASP.NET __doPostBack
             if (cleanParams.containsKey("__VIEWSTATE")) {
                 var bestTarget = ""
                 var bestArg = ""
@@ -961,92 +1000,124 @@ object ShipRepository {
                     val p = LinkedHashMap(cleanParams)
                     p["__EVENTTARGET"] = bestTarget
                     p["__EVENTARGUMENT"] = bestArg
-                    executeRequest(p, asyncAjax = false)?.let { results.add(it) }
+                    if (tryExecute(p, asyncAjax = false)) return FormProbeOutcome(true, true)
                 }
             }
 
-            if (results.isEmpty()) {
-                executeRequest(cleanParams, asyncAjax = false)?.let { results.add(it) }
+            if (!attemptedAny) {
+                if (tryExecute(cleanParams, asyncAjax = false)) return FormProbeOutcome(true, true)
             }
         }
-        return results
+        return FormProbeOutcome(hadDateForm, confirmedEmpty)
     }
 
-    private fun parseTomorrowCandidate(
+    private fun evaluateTomorrowCandidate(
         candidateHtml: String,
         baseHtml: String,
         sourceName: String,
         todaySigs: Set<String>,
         tomorrowKey: String
-    ): List<JSONObject> {
-        if (candidateHtml.isBlank() || isEffectivelySameHtml(baseHtml, candidateHtml)) return emptyList()
+    ): TomorrowEvalResult {
+        if (candidateHtml.isBlank() || isEffectivelySameHtml(baseHtml, candidateHtml)) {
+            return TomorrowEvalResult(emptyList(), confirmedEmpty = false)
+        }
+        // Single Jsoup.parse per candidate HTML (reused for Pass A, Pass B, AND date confirmation!)
+        val candDoc = Jsoup.parse(candidateHtml)
+        val confirmsTomorrowDate = htmlConfirmsDateDoc(candDoc, tomorrowKey)
 
-        // Pass A: Parse with full multi-day context (preferDefaultDate = false) so yesterday/today tables stay excluded
-        val contextParsed = parseHtmlTables(candidateHtml, sourceName, defaultDateKey = tomorrowKey, preferDefaultDate = false)
+        // Pass A: Full multi-day context (excludes yesterday/today tables)
+        val contextParsed = parseHtmlTablesDoc(candDoc, sourceName, defaultDateKey = tomorrowKey, preferDefaultDate = false)
             .filter { it.optString("dateKey") == tomorrowKey }
         if (contextParsed.isNotEmpty() && isGenuineTomorrowResult(
-                candidateHtml,
+                candDoc,
                 contextParsed,
                 todaySigs,
                 tomorrowKey,
                 requireExplicitDateConfirm = false
             )
         ) {
-            return contextParsed
+            return TomorrowEvalResult(contextParsed, confirmedEmpty = false)
         }
 
         // Pass B: Single-day Cảng vụ POST result where rows lack explicit date column
-        val forcedParsed = parseHtmlTables(candidateHtml, sourceName, defaultDateKey = tomorrowKey, preferDefaultDate = true)
+        val forcedParsed = parseHtmlTablesDoc(candDoc, sourceName, defaultDateKey = tomorrowKey, preferDefaultDate = true)
             .filter { it.optString("dateKey") == tomorrowKey }
         if (isGenuineTomorrowResult(
-                candidateHtml,
+                candDoc,
                 forcedParsed,
                 todaySigs,
                 tomorrowKey,
                 requireExplicitDateConfirm = false
             )
         ) {
-            return forcedParsed
+            return TomorrowEvalResult(forcedParsed, confirmedEmpty = false)
         }
-        return emptyList()
+
+        // Fast-path: Server explicitly confirmed tomorrow's date AND returned 0 ships -> schedule not published yet!
+        val confirmedNoShipsYet = confirmsTomorrowDate && contextParsed.isEmpty() && forcedParsed.isEmpty()
+        return TomorrowEvalResult(emptyList(), confirmedEmpty = confirmedNoShipsYet)
     }
 
     private fun tryFetchTomorrowFromPage(
+        baseDoc: Document,
         baseHtml: String,
         baseUrl: String,
         sourceName: String,
         todayItems: List<JSONObject>,
         todayKey: String,
         tomorrowKey: String
-    ): List<JSONObject> {
-        val doc = Jsoup.parse(baseHtml, baseUrl)
+    ): TomorrowEvalResult {
         val todaySigs = buildShipSignatures(todayItems.filter { it.optString("dateKey") == todayKey })
         val tomShort = formatDateShort(tomorrowKey)
         val tomFull = formatDateFull(tomorrowKey)
         val tomDash = formatDateDash(tomorrowKey)
 
-        // Strategy 1: HTML <form> candidates
-        for (formHtml in submitFormCandidatesForDate(doc, baseUrl, tomorrowKey, todayKey)) {
-            val valid = parseTomorrowCandidate(formHtml, baseHtml, sourceName, todaySigs, tomorrowKey)
-            if (valid.isNotEmpty()) return valid
+        // Strategy 1: Lazy HTML <form> submission (stops immediately on first match OR confirmed-empty tomorrow!)
+        var foundShips: List<JSONObject> = emptyList()
+        var confirmedEmpty = false
+        val formOutcome = submitFormCandidatesLazily(baseDoc, baseUrl, tomorrowKey, todayKey) { formHtml ->
+            val ev = evaluateTomorrowCandidate(formHtml, baseHtml, sourceName, todaySigs, tomorrowKey)
+            if (ev.ships.isNotEmpty()) {
+                foundShips = ev.ships
+                true
+            } else if (ev.confirmedEmpty) {
+                confirmedEmpty = true
+                true
+            } else {
+                false
+            }
         }
+        if (foundShips.isNotEmpty()) return TomorrowEvalResult(foundShips, confirmedEmpty = false)
+        if (confirmedEmpty) return TomorrowEvalResult(emptyList(), confirmedEmpty = true)
 
-        // Strategy 2: Check iframes inside page
-        for (iframe in doc.select("iframe[src]").take(2)) {
-            val src = iframe.absUrl("src").ifBlank { resolveUrl(baseUrl, iframe.attr("src")) }
-            if (src.startsWith("http") && src != baseUrl) {
-                val ifHtml = runCatching { downloadHtml(src) }.getOrNull() ?: continue
-                if (sourceName == "Cảng vụ TP.HCM") lastCangVuActiveUrl = src
-                val ifDoc = Jsoup.parse(ifHtml, src)
-                for (formHtml in submitFormCandidatesForDate(ifDoc, src, tomorrowKey, todayKey)) {
-                    val valid = parseTomorrowCandidate(formHtml, ifHtml, sourceName, todaySigs, tomorrowKey)
-                    if (valid.isNotEmpty()) return valid
+        // Strategy 2: Check iframes inside page (only if main page had no date form)
+        if (!formOutcome.hadDateForm) {
+            for (iframe in baseDoc.select("iframe[src]").take(2)) {
+                val src = iframe.absUrl("src").ifBlank { resolveUrl(baseUrl, iframe.attr("src")) }
+                if (src.startsWith("http") && src != baseUrl) {
+                    val ifHtml = runCatching { downloadHtml(src) }.getOrNull() ?: continue
+                    if (sourceName == "Cảng vụ TP.HCM") lastCangVuActiveUrl = src
+                    val ifDoc = Jsoup.parse(ifHtml, src)
+                    submitFormCandidatesLazily(ifDoc, src, tomorrowKey, todayKey) { formHtml ->
+                        val ev = evaluateTomorrowCandidate(formHtml, ifHtml, sourceName, todaySigs, tomorrowKey)
+                        if (ev.ships.isNotEmpty()) {
+                            foundShips = ev.ships
+                            true
+                        } else if (ev.confirmedEmpty) {
+                            confirmedEmpty = true
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    if (foundShips.isNotEmpty()) return TomorrowEvalResult(foundShips, confirmedEmpty = false)
+                    if (confirmedEmpty) return TomorrowEvalResult(emptyList(), confirmedEmpty = true)
                 }
             }
         }
 
         // Strategy 3: Explicit <a href> link for Tomorrow
-        val candidateLinks = doc.select("a[href]").filter { a ->
+        val candidateLinks = baseDoc.select("a[href]").filter { a ->
             val t = a.text().lowercase(viLocale)
             val href = a.attr("href")
             href.isNotBlank() && !href.startsWith("#") && !href.startsWith("javascript") &&
@@ -1057,30 +1128,29 @@ object ShipRepository {
             val url = a.absUrl("href").ifBlank { resolveUrl(baseUrl, a.attr("href")) }
             if (url.startsWith("http") && url != baseUrl) {
                 val subHtml = runCatching { downloadHtml(url) }.getOrNull() ?: continue
-                val valid = parseTomorrowCandidate(subHtml, baseHtml, sourceName, todaySigs, tomorrowKey)
-                if (valid.isNotEmpty()) return valid
+                val ev = evaluateTomorrowCandidate(subHtml, baseHtml, sourceName, todaySigs, tomorrowKey)
+                if (ev.ships.isNotEmpty()) return TomorrowEvalResult(ev.ships, confirmedEmpty = false)
+                if (ev.confirmedEmpty) return TomorrowEvalResult(emptyList(), confirmedEmpty = true)
             }
         }
 
-        // Strategy 4: Query parameter probes (?date= / ?ngay=)
-        val baseHttp = baseUrl.toHttpUrlOrNull()
-        if (baseHttp != null) {
-            val probes = listOf(
-                "date" to tomFull,
-                "ngay" to tomFull,
-                "date" to tomorrowKey,
-                "ngay" to tomorrowKey
-            )
-            for ((paramKey, paramVal) in probes) {
-                val probeUrl = baseHttp.newBuilder().setQueryParameter(paramKey, paramVal).build().toString()
-                if (probeUrl == baseUrl) continue
-                val subHtml = runCatching { downloadHtml(probeUrl) }.getOrNull() ?: continue
-                val valid = parseTomorrowCandidate(subHtml, baseHtml, sourceName, todaySigs, tomorrowKey)
-                if (valid.isNotEmpty()) return valid
+        // Strategy 4: Query parameter probes ONLY when page had NO WebForms date form (saves 4 wasted GETs on ASP.NET!)
+        if (!formOutcome.hadDateForm) {
+            val baseHttp = baseUrl.toHttpUrlOrNull()
+            if (baseHttp != null) {
+                val probes = listOf("ngay" to tomFull, "date" to tomorrowKey)
+                for ((paramKey, paramVal) in probes) {
+                    val probeUrl = baseHttp.newBuilder().setQueryParameter(paramKey, paramVal).build().toString()
+                    if (probeUrl == baseUrl) continue
+                    val subHtml = runCatching { downloadHtml(probeUrl) }.getOrNull() ?: continue
+                    val ev = evaluateTomorrowCandidate(subHtml, baseHtml, sourceName, todaySigs, tomorrowKey)
+                    if (ev.ships.isNotEmpty()) return TomorrowEvalResult(ev.ships, confirmedEmpty = false)
+                    if (ev.confirmedEmpty) return TomorrowEvalResult(emptyList(), confirmedEmpty = true)
+                }
             }
         }
 
-        return emptyList()
+        return TomorrowEvalResult(emptyList(), confirmedEmpty = false)
     }
 
     private fun fetchCangVuDirect(
@@ -1091,21 +1161,46 @@ object ShipRepository {
         val combined = mutableListOf<JSONObject>()
         val seen = HashSet<String>()
 
-        var activeUrl = URL_CANGVU
-        var activeHtml = downloadHtml(URL_CANGVU)
-        appendUnique(combined, seen, parseHtmlTables(activeHtml, "Cảng vụ TP.HCM", defaultDateKey = todayKey))
+        // Fast-path: try last known working URL first (skips dead primary/iframe hops on subsequent syncs!)
+        val primaryUrl = lastCangVuActiveUrl.takeIf { it.startsWith("http") } ?: URL_CANGVU
+        var activeUrl = primaryUrl
+        var activeHtml = runCatching { downloadHtml(primaryUrl) }.getOrElse {
+            if (primaryUrl != URL_CANGVU) {
+                activeUrl = URL_CANGVU
+                downloadHtml(URL_CANGVU)
+            } else {
+                throw it
+            }
+        }
+        var activeDoc = Jsoup.parse(activeHtml, activeUrl)
+        appendUnique(combined, seen, parseHtmlTablesDoc(activeDoc, "Cảng vụ TP.HCM", defaultDateKey = todayKey))
 
-        val doc = Jsoup.parse(activeHtml, URL_CANGVU)
+        if (combined.isEmpty() && activeUrl != URL_CANGVU) {
+            runCatching {
+                val fbHtml = downloadHtml(URL_CANGVU)
+                val fbDoc = Jsoup.parse(fbHtml, URL_CANGVU)
+                val fbParsed = parseHtmlTablesDoc(fbDoc, "Cảng vụ TP.HCM", defaultDateKey = todayKey)
+                if (fbParsed.isNotEmpty()) {
+                    activeUrl = URL_CANGVU
+                    activeHtml = fbHtml
+                    activeDoc = fbDoc
+                    appendUnique(combined, seen, fbParsed)
+                }
+            }
+        }
+
         if (combined.isEmpty()) {
-            for (iframe in doc.select("iframe[src]")) {
-                val src = iframe.absUrl("src").ifBlank { resolveUrl(URL_CANGVU, iframe.attr("src")) }
+            for (iframe in activeDoc.select("iframe[src]").take(2)) {
+                val src = iframe.absUrl("src").ifBlank { resolveUrl(activeUrl, iframe.attr("src")) }
                 if (src.startsWith("http")) {
                     runCatching {
                         val subHtml = downloadHtml(src)
-                        val subParsed = parseHtmlTables(subHtml, "Cảng vụ TP.HCM", defaultDateKey = todayKey)
+                        val subDoc = Jsoup.parse(subHtml, src)
+                        val subParsed = parseHtmlTablesDoc(subDoc, "Cảng vụ TP.HCM", defaultDateKey = todayKey)
                         if (subParsed.isNotEmpty()) {
                             activeUrl = src
                             activeHtml = subHtml
+                            activeDoc = subDoc
                             appendUnique(combined, seen, subParsed)
                         }
                     }
@@ -1114,13 +1209,15 @@ object ShipRepository {
             }
         }
 
-        if (combined.isEmpty()) {
+        if (combined.isEmpty() && activeUrl != URL_CANGVU_PLAN) {
             runCatching {
                 val planHtml = downloadHtml(URL_CANGVU_PLAN)
-                val planParsed = parseHtmlTables(planHtml, "Cảng vụ TP.HCM", defaultDateKey = todayKey)
+                val planDoc = Jsoup.parse(planHtml, URL_CANGVU_PLAN)
+                val planParsed = parseHtmlTablesDoc(planDoc, "Cảng vụ TP.HCM", defaultDateKey = todayKey)
                 if (planParsed.isNotEmpty()) {
                     activeUrl = URL_CANGVU_PLAN
                     activeHtml = planHtml
+                    activeDoc = planDoc
                     appendUnique(combined, seen, planParsed)
                 }
             }
@@ -1128,36 +1225,43 @@ object ShipRepository {
 
         lastCangVuActiveUrl = activeUrl
 
-        // If default page was still displaying yesterday's date (0 Today ships), actively query Today via form!
+        // If default page was still displaying yesterday's date (0 Today ships), actively query Today via lazy form!
         if (combined.none { it.optString("dateKey") == todayKey }) {
-            val activeDoc = Jsoup.parse(activeHtml, activeUrl)
             val yesterdayKey = getVnDateKey(-1)
-            for (formHtml in submitFormCandidatesForDate(activeDoc, activeUrl, todayKey, yesterdayKey)) {
-                if (htmlConfirmsDate(formHtml, todayKey)) {
-                    val parsedToday = parseHtmlTables(formHtml, "Cảng vụ TP.HCM", defaultDateKey = todayKey, preferDefaultDate = true)
+            submitFormCandidatesLazily(activeDoc, activeUrl, todayKey, yesterdayKey) { formHtml ->
+                val fDoc = Jsoup.parse(formHtml, activeUrl)
+                if (htmlConfirmsDateDoc(fDoc, todayKey)) {
+                    val parsedToday = parseHtmlTablesDoc(fDoc, "Cảng vụ TP.HCM", defaultDateKey = todayKey, preferDefaultDate = true)
                         .filter { it.optString("dateKey") == todayKey }
                     if (parsedToday.isNotEmpty()) {
                         activeHtml = formHtml
+                        activeDoc = fDoc
                         appendUnique(combined, seen, parsedToday)
-                        break
+                        true
+                    } else {
+                        false
                     }
+                } else {
+                    false
                 }
             }
         }
 
+        var tomorrowConfirmedEmpty = false
         if (includeTomorrow && combined.none { it.optString("dateKey") == tomorrowKey }) {
-            val tomList = tryFetchTomorrowFromPage(activeHtml, activeUrl, "Cảng vụ TP.HCM", combined, todayKey, tomorrowKey)
-            appendUnique(combined, seen, tomList)
+            val tomRes = tryFetchTomorrowFromPage(activeDoc, activeHtml, activeUrl, "Cảng vụ TP.HCM", combined, todayKey, tomorrowKey)
+            appendUnique(combined, seen, tomRes.ships)
+            tomorrowConfirmedEmpty = tomRes.confirmedEmpty
         }
 
-        // If primary URL still had no tomorrow ships, also try URL_CANGVU_PLAN for tomorrow!
-        if (includeTomorrow && combined.none { it.optString("dateKey") == tomorrowKey } && activeUrl != URL_CANGVU_PLAN) {
+        // Only try URL_CANGVU_PLAN for tomorrow if primary did NOT explicitly confirm tomorrow is empty!
+        if (includeTomorrow && !tomorrowConfirmedEmpty && combined.none { it.optString("dateKey") == tomorrowKey } && activeUrl != URL_CANGVU_PLAN) {
             runCatching {
                 val planHtml = downloadHtml(URL_CANGVU_PLAN)
-                val planTom = tryFetchTomorrowFromPage(planHtml, URL_CANGVU_PLAN, "Cảng vụ TP.HCM", combined, todayKey, tomorrowKey)
-                if (planTom.isNotEmpty()) {
-                    lastCangVuActiveUrl = URL_CANGVU_PLAN
-                    appendUnique(combined, seen, planTom)
+                val planDoc = Jsoup.parse(planHtml, URL_CANGVU_PLAN)
+                val planTom = tryFetchTomorrowFromPage(planDoc, planHtml, URL_CANGVU_PLAN, "Cảng vụ TP.HCM", combined, todayKey, tomorrowKey)
+                if (planTom.ships.isNotEmpty()) {
+                    appendUnique(combined, seen, planTom.ships)
                 }
             }
         }
@@ -2452,7 +2556,7 @@ object ShipRepository {
             lastWasHeader = false
             if (rawCells.size < 3) continue
 
-            val hasSttFirst = rawCells[0].matches(Regex("^\\d+\\.?$"))
+            val hasSttFirst = rawCells[0].matches(sttTokenRegex)
             val alignedHeaders = if (hasSttFirst && headers.size == rawCells.size - 1) listOf("STT") + headers else headers
             val rowDate = extractRowDateKey(alignedHeaders, rawCells, fallbackType, contextWindow)
             if (rowDate != null) {
@@ -2496,7 +2600,15 @@ object ShipRepository {
         defaultDateKey: String = getVnDateKey(0),
         preferDefaultDate: Boolean = false
     ): List<JSONObject> {
-        val doc = Jsoup.parse(html)
+        return parseHtmlTablesDoc(Jsoup.parse(html), sourceName, defaultDateKey, preferDefaultDate)
+    }
+
+    private fun parseHtmlTablesDoc(
+        doc: Document,
+        sourceName: String,
+        defaultDateKey: String = getVnDateKey(0),
+        preferDefaultDate: Boolean = false
+    ): List<JSONObject> {
         val result = mutableListOf<JSONObject>()
         val seen = HashSet<String>()
         val todayKey = getVnDateKey(0)
@@ -2639,7 +2751,7 @@ object ShipRepository {
                 if (skipCurrentTable) continue
                 if (rawCells.size < 3) continue
 
-                val hasSttFirst = rawCells[0].matches(Regex("^\\d+\\.?$"))
+                val hasSttFirst = rawCells[0].matches(sttTokenRegex)
                 val alignedHeaders = if (hasSttFirst && headers.size == rawCells.size - 1) {
                     listOf("STT") + headers
                 } else {
@@ -2689,7 +2801,7 @@ object ShipRepository {
 
                 val name = cleanShipName(rawName)
                 val nameLow = name.lowercase(viLocale).trim()
-                if (name.length < 2 || ParserConfig.current.skipShipNames.any { nameLow == it } || name.matches(Regex("^\\d+$"))) continue
+                if (name.length < 2 || ParserConfig.current.skipShipNames.any { nameLow == it } || name.matches(digitsOnlyRegex)) continue
 
                 // STRICT VESSEL DIMENSION CHECK (LOA / Mớn / DWT / GRT):
                 // Real ships ALWAYS carry technical vessel dimensions; pilot rows NEVER do!

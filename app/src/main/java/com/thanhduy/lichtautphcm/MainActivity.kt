@@ -41,8 +41,9 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import androidx.appcompat.app.AlertDialog
-import androidx.appcompat.app.AppCompatActivity
+import android.app.Activity
+import android.app.AlertDialog
+import android.text.TextUtils
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -58,7 +59,7 @@ import org.json.JSONObject
 import java.io.File
 import java.util.Locale
 
-class MainActivity : AppCompatActivity() {
+class MainActivity : Activity() {
 
     private companion object {
         const val PREFS = "lich_tau_prefs"
@@ -68,7 +69,6 @@ class MainActivity : AppCompatActivity() {
         const val K_REPO = "ota_repo_v1"
         const val K_LIGHT = "light_theme_v1"
         const val DEFAULT_REPO = "tranthanhduy27042002-glitch/LichTauTPHCM"
-        const val DAY_CHECK_INTERVAL_MS = 60L * 1000L
         const val OTA_SILENT_INTERVAL_MS = 6L * 60L * 60L * 1000L
 
         const val SYNC_IDLE = 0
@@ -96,6 +96,9 @@ class MainActivity : AppCompatActivity() {
     private val activeProbeRunnables = mutableListOf<Runnable>()
     private var pendingApk: File? = null
 
+    private var densityCache = 0f
+    private var lastSavedCacheStr = ""
+    private var lastSavedHistStr = ""
     private var stateJson = JSONObject()
     private var cachedShips = listOf<JSONObject>()
     private var nameIndexMap = HashMap<JSONObject, String>()
@@ -182,11 +185,9 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private val dayAndAutoSyncRunnable = object : Runnable {
-        override fun run() {
-            checkNewDayOrAutoSync()
-            mainHandler.postDelayed(this, DAY_CHECK_INTERVAL_MS)
-        }
+    private val autoSyncRunnable = Runnable {
+        checkNewDayOrAutoSync()
+        scheduleNextAutoSync()
     }
 
     private val midnightRolloverRunnable = Runnable {
@@ -219,6 +220,15 @@ class MainActivity : AppCompatActivity() {
     private fun scheduleExactTimeTriggers() {
         mainHandler.removeCallbacks(midnightRolloverRunnable)
         mainHandler.postDelayed(midnightRolloverRunnable, ShipRepository.msUntilNextVnHour(0))
+        scheduleNextAutoSync()
+    }
+
+    private fun scheduleNextAutoSync() {
+        mainHandler.removeCallbacks(autoSyncRunnable)
+        val intervalMs = ParserConfig.current.autoSyncMinutes.coerceAtLeast(5).toLong() * 60L * 1000L
+        val elapsed = if (lastSyncMillis > 0L) (System.currentTimeMillis() - lastSyncMillis).coerceAtLeast(0L) else 0L
+        val delayMs = (intervalMs - elapsed).coerceIn(30_000L, intervalMs)
+        mainHandler.postDelayed(autoSyncRunnable, delayMs)
     }
 
     private fun onClockOrTimezoneChanged() {
@@ -252,8 +262,6 @@ class MainActivity : AppCompatActivity() {
                 timeReceiverRegistered = true
             }
         }
-        mainHandler.removeCallbacks(dayAndAutoSyncRunnable)
-        mainHandler.postDelayed(dayAndAutoSyncRunnable, DAY_CHECK_INTERVAL_MS)
         scheduleExactTimeTriggers()
     }
 
@@ -273,10 +281,12 @@ class MainActivity : AppCompatActivity() {
             runCatching { unregisterReceiver(timeChangeReceiver) }
             timeReceiverRegistered = false
         }
-        mainHandler.removeCallbacks(dayAndAutoSyncRunnable)
+        mainHandler.removeCallbacks(autoSyncRunnable)
         mainHandler.removeCallbacks(midnightRolloverRunnable)
         mainHandler.removeCallbacks(searchDebounce)
         destroyHiddenScraper()
+        // Release idle HTTP sockets on background thread so mobile modem drops to low-power sleep immediately
+        scope.launch(Dispatchers.IO) { ShipRepository.evictIdleConnections() }
     }
 
     override fun onDestroy() {
@@ -328,8 +338,10 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun dp(v: Int): Int =
-        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
+    private fun dp(v: Int): Int {
+        if (densityCache == 0f) densityCache = resources.displayMetrics.density
+        return (v * densityCache + 0.5f).toInt()
+    }
 
     private fun bgBox(fill: Int, stroke: Int = Color.TRANSPARENT, strokeDp: Int = 1, radiusDp: Int = 12) =
         GradientDrawable().apply {
@@ -431,7 +443,7 @@ class MainActivity : AppCompatActivity() {
         // 2. Clean Header Card
         headerCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(9), dp(12), dp(9))
+            setPadding(dp(11), dp(7), dp(11), dp(7))
         }
         val topRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -464,7 +476,7 @@ class MainActivity : AppCompatActivity() {
         headerCard.addView(topRow)
 
         dividerView = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(-1, dp(1)).apply { topMargin = dp(8); bottomMargin = dp(6) }
+            layoutParams = LinearLayout.LayoutParams(-1, dp(1)).apply { topMargin = dp(6); bottomMargin = dp(5) }
         }
         headerCard.addView(dividerView)
 
@@ -473,7 +485,7 @@ class MainActivity : AppCompatActivity() {
         sourceStatsTv = TextView(this).apply { text = "Cảng vụ: 0 lượt"; textSize = 11f; maxLines = 1; gravity = Gravity.END }
         metaRow.addView(updatedTv); metaRow.addView(sourceStatsTv)
         headerCard.addView(metaRow)
-        rootLayout.addView(headerCard, mlp(8))
+        rootLayout.addView(headerCard, mlp(6))
 
         // 3. Date Tabs: Hôm nay & Ngày mai
         val dateRow = LinearLayout(this).apply {
@@ -495,9 +507,9 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
-        dateRow.addView(btnToday, LinearLayout.LayoutParams(0, dp(36), 1f).apply { rightMargin = dp(4) })
-        dateRow.addView(btnTomorrow, LinearLayout.LayoutParams(0, dp(36), 1f).apply { leftMargin = dp(4) })
-        rootLayout.addView(dateRow, mlp(8))
+        dateRow.addView(btnToday, LinearLayout.LayoutParams(0, dp(34), 1f).apply { rightMargin = dp(3) })
+        dateRow.addView(btnTomorrow, LinearLayout.LayoutParams(0, dp(34), 1f).apply { leftMargin = dp(3) })
+        rootLayout.addView(dateRow, mlp(6))
 
         // 4. Optional Announcement & Error Banners
         announcementCard = LinearLayout(this).apply {
@@ -525,18 +537,18 @@ class MainActivity : AppCompatActivity() {
         errorCard.addView(errorTv)
         rootLayout.addView(errorCard, mlp(8))
 
-        // 5. Redesigned 3 Movement Tabs: Cập cảng | Rời cảng | Dời cảng
+        // 5. Ultra-compact single-row 3 Movement Tabs: Cập cảng | Rời cảng | Dời cảng (34dp height)
         val statsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        statsRow.addView(buildStatChip("in", "Cập cảng", colIn), chipLp(0, 4))
-        statsRow.addView(buildStatChip("out", "Rời cảng", colOut), chipLp(4, 4))
-        statsRow.addView(buildStatChip("move", "Dời cảng", colMove), chipLp(4, 0))
-        rootLayout.addView(statsRow, mlp(8))
+        statsRow.addView(buildStatChip("in", "Cập cảng", colIn), chipLp(0, 3))
+        statsRow.addView(buildStatChip("out", "Rời cảng", colOut), chipLp(3, 3))
+        statsRow.addView(buildStatChip("move", "Dời cảng", colMove), chipLp(3, 0))
+        rootLayout.addView(statsRow, mlp(6))
 
         // 6. Full-width Optimized Search Bar
         searchBarBox = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), dp(3), dp(4), dp(3))
+            setPadding(dp(10), dp(2), dp(4), dp(2))
         }
         searchInput = EditText(this).apply {
             hint = "Nhập tên tàu..."
@@ -545,7 +557,7 @@ class MainActivity : AppCompatActivity() {
             imeOptions = EditorInfo.IME_ACTION_SEARCH
             background = null
             setPadding(dp(2), dp(6), dp(6), dp(6))
-            layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f)
+            layoutParams = LinearLayout.LayoutParams(0, dp(34), 1f)
             setOnEditorActionListener { _, actionId, _ ->
                 if (actionId == EditorInfo.IME_ACTION_SEARCH) {
                     applySearchNow(hideIme = true)
@@ -561,7 +573,7 @@ class MainActivity : AppCompatActivity() {
                     clearSearchBtn.visibility = if (raw.isNotEmpty()) View.VISIBLE else View.GONE
                     searchQueryNorm = ShipRepository.stripVietnameseDiacritics(raw)
                     mainHandler.removeCallbacks(searchDebounce)
-                    mainHandler.postDelayed(searchDebounce, 80)
+                    mainHandler.postDelayed(searchDebounce, 120)
                 }
                 override fun afterTextChanged(s: Editable?) {}
             })
@@ -589,19 +601,19 @@ class MainActivity : AppCompatActivity() {
             background = bgBox(colBlueBtn, radiusDp = 9)
             setPadding(dp(11), 0, dp(11), 0)
             minWidth = 0; minimumWidth = 0
-            layoutParams = LinearLayout.LayoutParams(-2, dp(32)).apply { leftMargin = dp(4) }
+            layoutParams = LinearLayout.LayoutParams(-2, dp(30)).apply { leftMargin = dp(4) }
             setOnClickListener { applySearchNow(hideIme = true) }
         }
         searchBarBox.addView(searchInput)
         searchBarBox.addView(clearSearchBtn)
         searchBarBox.addView(searchBtn)
-        rootLayout.addView(searchBarBox, mlp(8))
+        rootLayout.addView(searchBarBox, mlp(6))
 
         // 7. Recycled ListView
         shipAdapter = ShipAdapter()
         shipListView = ListView(this).apply {
             divider = null
-            dividerHeight = dp(8)
+            dividerHeight = dp(7)
             isVerticalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
             adapter = shipAdapter
@@ -648,13 +660,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun chipLp(left: Int, right: Int) =
-        LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(left); rightMargin = dp(right) }
+        LinearLayout.LayoutParams(0, dp(34), 1f).apply { leftMargin = dp(left); rightMargin = dp(right) }
 
     private fun buildStatChip(key: String, label: String, color: Int): LinearLayout {
         val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(8), dp(9), dp(8), dp(9))
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(dp(6), 0, dp(6), 0)
             setOnClickListener {
                 if (activeType != key) {
                     activeType = key
@@ -663,36 +675,33 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
-        val labelRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
         val dot = View(this).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(color)
             }
-            layoutParams = LinearLayout.LayoutParams(dp(7), dp(7)).apply { rightMargin = dp(5) }
+            layoutParams = LinearLayout.LayoutParams(dp(6), dp(6)).apply { rightMargin = dp(4) }
         }
         val tTv = TextView(this).apply {
             text = label
-            textSize = 12f
+            textSize = 11.5f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(color)
+        }
+        val numTv = TextView(this).apply {
+            text = "0"
+            textSize = 11.5f
             maxLines = 1
             setTypeface(null, Typeface.BOLD)
             setTextColor(color)
-        }
-        labelRow.addView(dot)
-        labelRow.addView(tTv)
-
-        val numTv = TextView(this).apply {
-            text = "0"
-            textSize = 22f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(color)
-            setPadding(0, dp(2), 0, 0)
+            setPadding(dp(5), dp(1), dp(5), dp(1))
+            layoutParams = LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(4) }
         }
 
-        card.addView(labelRow)
+        card.addView(dot)
+        card.addView(tTv)
         card.addView(numTv)
         statCards[key] = card
         statLabels[key] = tTv
@@ -739,6 +748,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateStatStyles() {
+        val badgeIdleBg = Color.parseColor(if (isLight) "#E2E8F0" else "#1E293B")
         for ((k, card) in statCards) {
             val on = k == activeType
             val accent = when (k) {
@@ -747,17 +757,24 @@ class MainActivity : AppCompatActivity() {
                 else -> colIn
             }
             if (on) {
-                val tintAlpha = if (isLight) 28 else 42
+                val tintAlpha = if (isLight) 26 else 40
                 val tintedBg = Color.argb(tintAlpha, Color.red(accent), Color.green(accent), Color.blue(accent))
-                card.background = bgBox(tintedBg, accent, 2, 13)
+                val badgeOnBg = Color.argb(if (isLight) 38 else 56, Color.red(accent), Color.green(accent), Color.blue(accent))
+                card.background = bgBox(tintedBg, accent, 2, 10)
                 statLabels[k]?.setTextColor(accent)
-                statNums[k]?.setTextColor(accent)
+                statNums[k]?.apply {
+                    setTextColor(accent)
+                    background = bgBox(badgeOnBg, radiusDp = 8)
+                }
                 statDots[k]?.alpha = 1f
             } else {
-                card.background = bgBox(colCard, colBorder, 1, 13)
+                card.background = bgBox(colCard, colBorder, 1, 10)
                 statLabels[k]?.setTextColor(colMuted)
-                statNums[k]?.setTextColor(colText)
-                statDots[k]?.alpha = 0.65f
+                statNums[k]?.apply {
+                    setTextColor(colText)
+                    background = bgBox(badgeIdleBg, radiusDp = 8)
+                }
+                statDots[k]?.alpha = 0.7f
             }
         }
     }
@@ -773,8 +790,14 @@ class MainActivity : AppCompatActivity() {
         val raw = prefs.getString(K_CACHE, null)
         if (!raw.isNullOrBlank()) {
             runCatching {
+                lastSavedCacheStr = raw
                 stateJson = JSONObject(raw)
-                purgeYesterdayFromState()
+                val beforeLen = stateJson.optJSONArray("ships")?.length() ?: 0
+                purgeYesterdayFromState(persistToDisk = false)
+                val afterLen = stateJson.optJSONArray("ships")?.length() ?: 0
+                if (afterLen != beforeLen) {
+                    purgeYesterdayFromState(persistToDisk = true)
+                }
             }
         }
     }
@@ -823,10 +846,20 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
-            prefs.edit()
-                .putString(K_CACHE, stateJson.toString())
-                .putString(K_TIME_HIST, cleanedHist.toString())
-                .apply()
+            val cacheStr = stateJson.toString()
+            val histStr = cleanedHist.toString()
+            if (cacheStr != lastSavedCacheStr || histStr != lastSavedHistStr) {
+                val ed = prefs.edit()
+                if (cacheStr != lastSavedCacheStr) {
+                    ed.putString(K_CACHE, cacheStr)
+                    lastSavedCacheStr = cacheStr
+                }
+                if (histStr != lastSavedHistStr) {
+                    ed.putString(K_TIME_HIST, histStr)
+                    lastSavedHistStr = histStr
+                }
+                ed.apply()
+            }
         }
         rebuildShipListFromState()
     }
@@ -1017,7 +1050,11 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        prefs.edit().putString(K_TIME_HIST, newHist.toString()).apply()
+        val newHistStr = newHist.toString()
+        if (newHistStr != lastSavedHistStr) {
+            prefs.edit().putString(K_TIME_HIST, newHistStr).apply()
+            lastSavedHistStr = newHistStr
+        }
     }
 
     private fun triggerSync() {
@@ -1070,6 +1107,7 @@ class MainActivity : AppCompatActivity() {
                 lastSyncMillis = System.currentTimeMillis()
                 applySyncResult(res)
                 isSyncing = false
+                scheduleNextAutoSync()
 
                 val hasShips = (res.optJSONArray("ships")?.length() ?: 0) > 0
                 updateSyncButtonAppearance(if (hasShips) SYNC_SUCCESS else SYNC_ERROR)
@@ -2086,6 +2124,7 @@ class MainActivity : AppCompatActivity() {
         }
         closeBtn.setOnClickListener { dialog.dismiss() }
         dialog.show()
+        dialog.window?.setLayout((resources.displayMetrics.widthPixels * 0.92f).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
     }
 
     private fun checkOtaSilentlyIfDue() {
@@ -2310,6 +2349,8 @@ class MainActivity : AppCompatActivity() {
         closeBtn.setOnClickListener { dialog.dismiss() }
         clearCacheBtn.setOnClickListener {
             prefs.edit().remove(K_CACHE).remove(K_TIME_HIST).apply()
+            lastSavedCacheStr = ""
+            lastSavedHistStr = ""
             stateJson = JSONObject()
             cachedShips = emptyList()
             nameIndexMap.clear()
@@ -2387,6 +2428,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         dialog.show()
+        dialog.window?.setLayout((resources.displayMetrics.widthPixels * 0.92f).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
     }
 
     private fun openUrl(url: String) {
