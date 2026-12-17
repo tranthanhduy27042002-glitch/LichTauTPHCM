@@ -1280,7 +1280,7 @@ object ShipRepository {
                 false
             }
         }
-        val confirmedEmpty = confirmedEmptyCount >= emptyStopThreshold
+        var confirmedEmpty = confirmedEmptyCount >= emptyStopThreshold
         if (foundShips.isNotEmpty()) return TomorrowEvalResult(foundShips, confirmedEmpty = false)
         if (confirmedEmpty) return TomorrowEvalResult(emptyList(), confirmedEmpty = true)
 
@@ -1292,14 +1292,21 @@ object ShipRepository {
                     val ifHtml = runCatching { downloadHtml(src) }.getOrNull() ?: continue
                     if (sourceName == "Cảng vụ TP.HCM") lastCangVuActiveUrl = src
                     val ifDoc = Jsoup.parse(ifHtml, src)
+                    var ifEmptyCount = 0
+                    val ifThreshold = if (ifDoc.select("form").any { detectScriptManagerName(it).isNotEmpty() }) 2 else 1
                     submitFormCandidatesLazily(ifDoc, src, tomorrowKey, todayKey) { formHtml ->
                         val ev = evaluateTomorrowCandidate(formHtml, ifHtml, sourceName, todaySigs, tomorrowKey)
                         if (ev.ships.isNotEmpty()) {
                             foundShips = ev.ships
                             true
                         } else if (ev.confirmedEmpty) {
-                            confirmedEmpty = true
-                            true
+                            ifEmptyCount++
+                            if (ifEmptyCount >= ifThreshold) {
+                                confirmedEmpty = true
+                                true
+                            } else {
+                                false
+                            }
                         } else {
                             false
                         }
