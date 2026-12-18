@@ -63,7 +63,7 @@ class MainActivity : Activity() {
 
     private companion object {
         const val PREFS = "lich_tau_prefs"
-        const val K_CACHE = "ship_cache_v26"
+        const val K_CACHE = "ship_cache_v27"
         const val K_TIME_HIST = "ship_time_hist_v5"
         const val K_LAST_OTA_CHECK = "last_ota_check_ms"
         const val K_REPO = "ota_repo_v1"
@@ -508,11 +508,13 @@ class MainActivity : Activity() {
         }
         btnToday = makeDateTabBtn {
             selectedDateKey = currentTodayKey
+            ensureActiveTypeHasShipsForDate(selectedDateKey)
             renderShips()
         }
         btnTomorrow = makeDateTabBtn {
             val tomKey = ShipRepository.getVnDateKey(1)
             selectedDateKey = tomKey
+            ensureActiveTypeHasShipsForDate(selectedDateKey)
             renderShips()
             if (!isSyncing && !isSyncingTomorrow && !isProbingTomorrow) {
                 val hasCvTom = cachedShips.any { it.optString("dateKey") == tomKey }
@@ -798,7 +800,7 @@ class MainActivity : Activity() {
         val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         // Clean up any legacy cache keys on upgrade
         val ed = prefs.edit()
-        for (v in 1..25) ed.remove("ship_cache_v$v")
+        for (v in 1..26) ed.remove("ship_cache_v$v")
         for (hv in 1..4) ed.remove("ship_time_hist_v$hv")
         ed.apply()
 
@@ -1121,6 +1123,7 @@ class MainActivity : Activity() {
                     tomorrowKey = tomKeySnap,
                     todayShips = emptyList(),
                     earlyTomorrowShips = emptyList(),
+                    pageConfirmedTomorrow = false,
                     activeUrl = ShipRepository.URL_CANGVU,
                     activeHtml = "",
                     activeDoc = null,
@@ -1128,7 +1131,7 @@ class MainActivity : Activity() {
                 )
             }
 
-            val phase1Tomorrow = if (bundle.earlyTomorrowShips.isNotEmpty()) {
+            val phase1Tomorrow = if (bundle.pageConfirmedTomorrow && bundle.earlyTomorrowShips.isNotEmpty()) {
                 bundle.earlyTomorrowShips
             } else {
                 cachedTomorrowSnapshot
@@ -1142,7 +1145,7 @@ class MainActivity : Activity() {
             runCatching { applyTimeChangeTracking(phase1Payload) }
 
             val needsPhase2Tomorrow = bundle.errorMessage == null &&
-                bundle.earlyTomorrowShips.isEmpty() &&
+                !bundle.pageConfirmedTomorrow &&
                 bundle.activeDoc != null
 
             mainHandler.post {
@@ -1168,14 +1171,15 @@ class MainActivity : Activity() {
 
             // ===== PHASE 2: NON-BLOCKING TOMORROW SYNC (reuses Phase 1 DOM, zero extra Today GET!) =====
             if (needsPhase2Tomorrow && syncSessionToken == mySyncToken) {
-                val tomShips = runCatching { ShipRepository.fetchTomorrowFromBundle(bundle) }.getOrDefault(emptyList())
+                val tomOutcome = runCatching { ShipRepository.fetchTomorrowFromBundle(bundle) }
+                    .getOrDefault(ShipRepository.TomorrowFetchOutcome(emptyList(), confirmedFromServer = false))
                 if (syncSessionToken != mySyncToken) return@launch
 
-                val finalPayload = if (tomShips.isNotEmpty()) {
+                val finalPayload = if (tomOutcome.ships.isNotEmpty() || tomOutcome.confirmedFromServer) {
                     val p2 = ShipRepository.buildSyncPayload(
                         todayKey = todayKeySnap,
                         tomorrowKey = tomKeySnap,
-                        shipsList = bundle.todayShips + tomShips,
+                        shipsList = bundle.todayShips + tomOutcome.ships,
                         errorMessage = null
                     )
                     runCatching { applyTimeChangeTracking(p2) }
@@ -1187,13 +1191,22 @@ class MainActivity : Activity() {
                 mainHandler.post {
                     if (!isActivityAlive() || syncSessionToken != mySyncToken) return@post
                     isSyncingTomorrow = false
+                    if (tomOutcome.confirmedFromServer) {
+                        tomorrowWebProbedDate = tomKeySnap
+                    }
                     if (finalPayload != null) {
                         applySyncResult(finalPayload)
+                        if (selectedDateKey == tomKeySnap && tomOutcome.ships.isNotEmpty()) {
+                            ensureActiveTypeHasShipsForDate(tomKeySnap)
+                            renderShips()
+                        }
                     } else {
                         renderShips()
                     }
                     val hasCvTom = cachedShips.any { it.optString("dateKey") == tomKeySnap }
-                    if (selectedDateKey == tomKeySnap && !hasCvTom && !isProbingTomorrow && tomorrowWebProbedDate != tomKeySnap) {
+                    if (selectedDateKey == tomKeySnap && !hasCvTom && !tomOutcome.confirmedFromServer &&
+                        !isProbingTomorrow && tomorrowWebProbedDate != tomKeySnap
+                    ) {
                         probeTomorrowViaWebView(tomKeySnap)
                     }
                 }
@@ -1609,6 +1622,17 @@ class MainActivity : Activity() {
         runCatching { wv.loadUrl(targetUrl) }.onFailure { moveToNextUrlDeferred() }
     }
 
+    private fun ensureActiveTypeHasShipsForDate(dateKey: String) {
+        val forDate = cachedShips.filter { it.optString("dateKey") == dateKey }
+        if (forDate.isEmpty()) return
+        if (forDate.any { it.optString("type") == activeType }) return
+        val fallbackType = listOf("in", "out", "move").firstOrNull { t -> forDate.any { it.optString("type") == t } }
+        if (fallbackType != null && fallbackType != activeType) {
+            activeType = fallbackType
+            updateStatStyles()
+        }
+    }
+
     private fun updateDateTabs(allShips: List<JSONObject>) {
         val todayKey = currentTodayKey
         val tomorrowKey = ShipRepository.getVnDateKey(1)
@@ -1680,12 +1704,22 @@ class MainActivity : Activity() {
             } else {
                 "Ngày mai (${ShipRepository.formatDateShort(selectedDateKey)})"
             }
+            val activeTypeLabel = when (activeType) {
+                "out" -> "Rời cảng"
+                "move" -> "Dời cảng"
+                else -> "Cập cảng"
+            }
             emptyTv.text = when {
-                isSyncing || (selectedDateKey != currentTodayKey && (isSyncingTomorrow || isProbingTomorrow)) -> "Đang tải lịch tàu $dayName..."
-                searchQueryNorm.isNotBlank() -> "Không tìm thấy tên tàu phù hợp."
+                isSyncing || (selectedDateKey != currentTodayKey && (isSyncingTomorrow || isProbingTomorrow)) ->
+                    "Đang tải lịch tàu $dayName..."
+                searchQueryNorm.isNotBlank() ->
+                    "Không tìm thấy tên tàu phù hợp."
+                byDate.isNotEmpty() ->
+                    "Chưa có tàu $activeTypeLabel cho $dayName."
                 selectedDateKey != currentTodayKey ->
                     "Chưa có dữ liệu lịch tàu từ Cảng vụ cho $dayName.\nNhấn Đồng bộ để kiểm tra lại."
-                else -> "Chưa có lượt tàu cho $dayName.\nNhấn Đồng bộ để kiểm tra lại."
+                else ->
+                    "Chưa có lượt tàu cho $dayName.\nNhấn Đồng bộ để kiểm tra lại."
             }
             emptyTv.visibility = View.VISIBLE
             shipListView.visibility = View.GONE

@@ -443,11 +443,32 @@ object ShipRepository {
         val tomorrowKey: String,
         val todayShips: List<JSONObject>,
         val earlyTomorrowShips: List<JSONObject>,
+        val pageConfirmedTomorrow: Boolean,
         val activeUrl: String,
         val activeHtml: String,
         val activeDoc: Document?,
         val errorMessage: String?
     )
+
+    data class TomorrowFetchOutcome(
+        val ships: List<JSONObject>,
+        val confirmedFromServer: Boolean
+    )
+
+    /**
+     * Parses a Cảng vụ page for Today: when the page explicitly confirms Today's date AND does NOT confirm Tomorrow's date
+     * (standard single-day Cảng vụ schedule page), lock all rows on that page to Today (`preferDefaultDate = true`)
+     * so no stray cell text (e.g. a Dời cảng note mentioning 19/12) can ever leak into Tomorrow and block Phase 2!
+     */
+    private fun parseCangVuTodayDoc(doc: Document, todayKey: String, tomorrowKey: String): List<JSONObject> {
+        val isSingleDayToday = htmlConfirmsDateDoc(doc, todayKey) && !htmlConfirmsDateDoc(doc, tomorrowKey)
+        return parseHtmlTablesDoc(
+            doc = doc,
+            sourceName = "Cảng vụ TP.HCM",
+            defaultDateKey = todayKey,
+            preferDefaultDate = isSingleDayToday
+        )
+    }
 
     /**
      * Phase 1 (Priority): Loads TODAY's schedule from Cảng vụ TP.HCM as fast as possible (1 HTTP GET, 1 DOM parse)
@@ -478,13 +499,13 @@ object ShipRepository {
             activeHtml = h
             val d = Jsoup.parse(h, activeUrl)
             activeDoc = d
-            appendUnique(combined, seen, parseHtmlTablesDoc(d, "Cảng vụ TP.HCM", defaultDateKey = todayKey))
+            appendUnique(combined, seen, parseCangVuTodayDoc(d, todayKey, tomorrowKey))
 
             if (combined.isEmpty() && activeUrl != URL_CANGVU) {
                 runCatching {
                     val fbHtml = downloadHtml(URL_CANGVU)
                     val fbDoc = Jsoup.parse(fbHtml, URL_CANGVU)
-                    val fbParsed = parseHtmlTablesDoc(fbDoc, "Cảng vụ TP.HCM", defaultDateKey = todayKey)
+                    val fbParsed = parseCangVuTodayDoc(fbDoc, todayKey, tomorrowKey)
                     if (fbParsed.isNotEmpty()) {
                         activeUrl = URL_CANGVU
                         activeHtml = fbHtml
@@ -502,7 +523,7 @@ object ShipRepository {
                         runCatching {
                             val subHtml = downloadHtml(src)
                             val subDoc = Jsoup.parse(subHtml, src)
-                            val subParsed = parseHtmlTablesDoc(subDoc, "Cảng vụ TP.HCM", defaultDateKey = todayKey)
+                            val subParsed = parseCangVuTodayDoc(subDoc, todayKey, tomorrowKey)
                             if (subParsed.isNotEmpty()) {
                                 activeUrl = src
                                 activeHtml = subHtml
@@ -519,7 +540,7 @@ object ShipRepository {
                 runCatching {
                     val planHtml = downloadHtml(URL_CANGVU_PLAN)
                     val planDoc = Jsoup.parse(planHtml, URL_CANGVU_PLAN)
-                    val planParsed = parseHtmlTablesDoc(planDoc, "Cảng vụ TP.HCM", defaultDateKey = todayKey)
+                    val planParsed = parseCangVuTodayDoc(planDoc, todayKey, tomorrowKey)
                     if (planParsed.isNotEmpty()) {
                         activeUrl = URL_CANGVU_PLAN
                         activeHtml = planHtml
@@ -559,15 +580,18 @@ object ShipRepository {
         val valid = deduplicateAndSortCangVu(combined.filter { allowedDates.contains(it.optString("dateKey")) })
         val todayList = valid.filter { it.optString("dateKey") == todayKey }
         val earlyTomList = valid.filter { it.optString("dateKey") == tomorrowKey }
+        val finalDoc = activeDoc
+        val pageConfirmedTom = finalDoc != null && htmlConfirmsDateDoc(finalDoc, tomorrowKey) && earlyTomList.isNotEmpty()
 
         return TodaySyncBundle(
             todayKey = todayKey,
             tomorrowKey = tomorrowKey,
             todayShips = todayList,
-            earlyTomorrowShips = earlyTomList,
+            earlyTomorrowShips = if (pageConfirmedTom) earlyTomList else emptyList(),
+            pageConfirmedTomorrow = pageConfirmedTom,
             activeUrl = activeUrl,
             activeHtml = activeHtml,
-            activeDoc = activeDoc,
+            activeDoc = finalDoc,
             errorMessage = errMsg
         )
     }
@@ -576,12 +600,12 @@ object ShipRepository {
      * Phase 2 (Background): Fetches TOMORROW's schedule reusing Phase 1's already-downloaded Document
      * without blocking Today's UI rendering.
      */
-    fun fetchTomorrowFromBundle(bundle: TodaySyncBundle): List<JSONObject> {
-        if (bundle.earlyTomorrowShips.isNotEmpty()) {
-            return bundle.earlyTomorrowShips
+    fun fetchTomorrowFromBundle(bundle: TodaySyncBundle): TomorrowFetchOutcome {
+        if (bundle.pageConfirmedTomorrow && bundle.earlyTomorrowShips.isNotEmpty()) {
+            return TomorrowFetchOutcome(bundle.earlyTomorrowShips, confirmedFromServer = true)
         }
-        val baseDoc = bundle.activeDoc ?: return emptyList()
-        if (bundle.activeHtml.isBlank()) return emptyList()
+        val baseDoc = bundle.activeDoc ?: return TomorrowFetchOutcome(emptyList(), confirmedFromServer = false)
+        if (bundle.activeHtml.isBlank()) return TomorrowFetchOutcome(emptyList(), confirmedFromServer = false)
 
         val tomRes = tryFetchTomorrowFromPage(
             baseDoc = baseDoc,
@@ -593,11 +617,17 @@ object ShipRepository {
             tomorrowKey = bundle.tomorrowKey
         )
         if (tomRes.ships.isNotEmpty()) {
-            return deduplicateAndSortCangVu(tomRes.ships.filter { it.optString("dateKey") == bundle.tomorrowKey })
+            return TomorrowFetchOutcome(
+                deduplicateAndSortCangVu(tomRes.ships.filter { it.optString("dateKey") == bundle.tomorrowKey }),
+                confirmedFromServer = true
+            )
+        }
+        if (tomRes.confirmedEmpty) {
+            return TomorrowFetchOutcome(emptyList(), confirmedFromServer = true)
         }
 
-        if (!tomRes.confirmedEmpty && bundle.activeUrl != URL_CANGVU_PLAN) {
-            val planShips = runCatching {
+        if (bundle.activeUrl != URL_CANGVU_PLAN) {
+            val planRes = runCatching {
                 val planHtml = downloadHtml(URL_CANGVU_PLAN)
                 val planDoc = Jsoup.parse(planHtml, URL_CANGVU_PLAN)
                 tryFetchTomorrowFromPage(
@@ -608,13 +638,21 @@ object ShipRepository {
                     todayItems = bundle.todayShips,
                     todayKey = bundle.todayKey,
                     tomorrowKey = bundle.tomorrowKey
-                ).ships
-            }.getOrDefault(emptyList())
-            if (planShips.isNotEmpty()) {
-                return deduplicateAndSortCangVu(planShips.filter { it.optString("dateKey") == bundle.tomorrowKey })
+                )
+            }.getOrNull()
+            if (planRes != null) {
+                if (planRes.ships.isNotEmpty()) {
+                    return TomorrowFetchOutcome(
+                        deduplicateAndSortCangVu(planRes.ships.filter { it.optString("dateKey") == bundle.tomorrowKey }),
+                        confirmedFromServer = true
+                    )
+                }
+                if (planRes.confirmedEmpty) {
+                    return TomorrowFetchOutcome(emptyList(), confirmedFromServer = true)
+                }
             }
         }
-        return emptyList()
+        return TomorrowFetchOutcome(emptyList(), confirmedFromServer = false)
     }
 
     fun buildSyncPayload(
@@ -652,7 +690,7 @@ object ShipRepository {
         val todayKey = getVnDateKey(0)
         val tomorrowKey = getVnDateKey(1)
         val bundle = fetchTodayPriority(todayKey, tomorrowKey)
-        val tomShips = if (bundle.errorMessage == null) fetchTomorrowFromBundle(bundle) else emptyList()
+        val tomShips = if (bundle.errorMessage == null) fetchTomorrowFromBundle(bundle).ships else emptyList()
         return buildSyncPayload(todayKey, tomorrowKey, bundle.todayShips + tomShips, bundle.errorMessage)
     }
 
@@ -2952,8 +2990,12 @@ object ShipRepository {
                 val explicitType = currentType ?: colType ?: headerType ?: rowPhraseType
                 val finalType = explicitType ?: routeType ?: "in"
 
-                val extractedRowDate = extractRowDateKey(alignedHeaders, rawCells, finalType, validWindow)
-                // Strictly prevent yesterday / recent past rows from leaking into Today or Tomorrow!
+                val extractedRowDate = if (preferDefaultDate) {
+                    null
+                } else {
+                    extractRowDateKey(alignedHeaders, rawCells, finalType, validWindow)
+                }
+                // Strictly prevent yesterday / recent past rows from leaking into Today or Tomorrow on multi-day pages!
                 if (extractedRowDate != null && (recentPastSet.contains(extractedRowDate) || extractedRowDate < todayKey)) {
                     continue
                 }
@@ -3063,7 +3105,7 @@ object ShipRepository {
             if (c.isBlank() || ignoredDateHeaders.any { h.contains(it) }) continue
             if (preferredKeywords.any { h.contains(it) }) {
                 val isStrict = strictDateKeywords.any { h.contains(it) }
-                val found = extractDateKey(c, validWindow, allowShortDate = true, allowDashOrDotShort = true, allowBareDay = isStrict)
+                val found = extractDateKey(c, validWindow, allowShortDate = true, allowDashOrDotShort = isStrict, allowBareDay = isStrict)
                 if (found != null) return found
             }
         }
@@ -3085,7 +3127,7 @@ object ShipRepository {
             val c = cells[i]
             if (c.isBlank() || ignoredDateHeaders.any { h.contains(it) }) continue
             if (datetimeKeywords.any { h.contains(it) }) {
-                val found = extractDateKey(c, validWindow, allowShortDate = true, allowDashOrDotShort = true, allowBareDay = false)
+                val found = extractDateKey(c, validWindow, allowShortDate = true, allowDashOrDotShort = false, allowBareDay = false)
                 if (found != null) return found
             }
         }
