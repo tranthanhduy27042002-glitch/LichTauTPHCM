@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <meta name="theme-color" content="#0b1120">
-<title>Lịch Tàu TP.HCM v5.0.0</title>
+<title>Lịch Tàu TP.HCM v5.0.1</title>
 <style>
 :root{
   --bg:#0b1120;--card:#111a2e;--card2:#16223b;--border:#243454;
@@ -270,7 +270,7 @@ body.light .ship-prev-time{color:#b45309}
 
   <div class="top-card">
     <div class="head-row">
-      <div class="brand">Lịch Tàu<br>TP.HCM <span class="brand-sub" id="verTag">v5.0.0</span></div>
+      <div class="brand">Lịch Tàu<br>TP.HCM <span class="brand-sub" id="verTag">v5.0.1</span></div>
       <div class="head-actions">
         <button type="button" class="icon-btn" id="btnTheme" title="Đổi giao diện sáng/tối">☀️</button>
         <button type="button" class="icon-btn" id="btnSettings" title="Cài đặt & Chẩn đoán">⚙️</button>
@@ -332,7 +332,8 @@ body.light .ship-prev-time{color:#b45309}
       <button type="button" class="m-btn" id="btnReloadRules">📥 Cập nhật luật đọc từ GitHub (parser_rules.json)</button>
       <button type="button" class="m-btn" id="btnCheckOta">🚀 Kiểm tra bản cập nhật APK (OTA)</button>
       <button type="button" class="m-btn danger" id="btnClearData">🗑️ Xóa bộ nhớ đệm lịch tàu</button>
-      <div class="small-note" id="rulesStatusText">Luật đọc: v5.0.0 (mặc định tích hợp)</div>
+      <div class="small-note" id="rulesStatusText">Luật đọc: v5.0.1 (mặc định tích hợp)</div>
+      <button type="button" class="m-btn" id="btnCopyDiag">🩺 Copy chẩn đoán bảng Cảng vụ</button>
       <div class="diag-box" id="diagBox">Chưa có nhật ký đồng bộ.</div>
     </div>
   </div>
@@ -342,8 +343,8 @@ body.light .ship-prev-time{color:#b45309}
 (function(){
   "use strict";
 
-  var APP_VER = "5.0.0";
-  var APP_CODE = 500;
+  var APP_VER = "5.0.1";
+  var APP_CODE = 501;
   var STORAGE_KEY = "lichtau_tphcm_v50_state";
   var FLAG_BANK_KEY = "lichtau_tphcm_v50_flagbank";
   var RULES_CACHE_KEY = "lichtau_tphcm_v50_rules";
@@ -555,6 +556,7 @@ body.light .ship-prev-time{color:#b45309}
   // ===========================================================================
   function normalizeShipName(raw){
     var s = cleanWs(raw);
+    s = s.replace(/^[\*•\-–+>\s]+/, "");
     s = s.replace(/^\d{1,3}[\.\)\-]\s+/, "");
     s = s.replace(/^(?:t[àa]u\s*[:\-–]?|m\/?v\s+|m\/?t\s+|s\/?s\s+)\s*/i, "");
     s = s.replace(/\s*\([^)]*(?:imo|mmsi|flag|call\s*sign|quoc\s*tich)[^)]*\)\s*/ig, " ");
@@ -728,29 +730,32 @@ body.light .ship-prev-time{color:#b45309}
     var fType = classifyLocationSide(fLoc);
     var tType = classifyLocationSide(tLoc);
 
+    // Both From and To are external (e.g. Vũng Tàu -> Thị Vải vs Thị Vải -> Vũng Tàu)
+    if(fType === "external" && tType === "external"){
+      var fNormE = stripAccent(fLoc);
+      var tNormE = stripAccent(tLoc);
+      if(/\b(?:vung\s*tau|neo\s*vt|vt|bien|phao\s*(?:so\s*)?0)\b/.test(fNormE) && !/\b(?:vung\s*tau|neo\s*vt|vt|bien|phao\s*(?:so\s*)?0)\b/.test(tNormE)){
+        return "arrival";
+      }
+      if(!/\b(?:vung\s*tau|neo\s*vt|vt|bien|phao\s*(?:so\s*)?0)\b/.test(fNormE) && /\b(?:vung\s*tau|neo\s*vt|vt|bien|phao\s*(?:so\s*)?0)\b/.test(tNormE)){
+        return "departure";
+      }
+    }
     if(fType === "external" && (tType === "internal" || tType === "other" || tType === "empty")){
       return "arrival";
     }
     if((fType === "internal" || fType === "other" || fType === "empty") && tType === "external"){
       return "departure";
     }
-    if(fType === "internal" && tType === "internal"){
-      // Same berth repeated with no movement wording? Still shifting if different berths
+    // CRITICAL: When BOTH From and To are non-empty and NEITHER is external (e.g. B1 -> B2 FCON, Cầu 1 -> Phao TL5),
+    // it is a berth-to-berth movement inside port => SHIFTING (Dời cảng)!
+    if(fType !== "empty" && tType !== "empty" && fType !== "external" && tType !== "external"){
       return "shifting";
     }
     if(fType === "empty" && (tType === "internal" || tType === "other")){
       return "arrival";
     }
     if((fType === "internal" || fType === "other") && tType === "empty"){
-      return "departure";
-    }
-
-    // If from is "other" (likely a foreign/provincial port name not yet in external list) and to is internal HCMC -> ARRIVAL!
-    if(fType === "other" && tType === "internal"){
-      return "arrival";
-    }
-    // If from is internal HCMC and to is "other" (likely foreign/provincial port name) -> DEPARTURE!
-    if(fType === "internal" && tType === "other"){
       return "departure";
     }
 
@@ -825,7 +830,7 @@ body.light .ship-prev-time{color:#b45309}
     var aliases = rules.header_aliases || {};
     var cols = {
       name: -1, flag: -1, category: -1, time: -1, date: -1,
-      from: -1, to: -1, route: -1, loa: -1, draft: -1,
+      from: -1, to: -1, route: -1, channel: -1, loa: -1, draft: -1,
       dwt: -1, grt: -1, agent: -1, imo: -1, mmsi: -1, note: -1
     };
     var score = 0;
@@ -846,6 +851,16 @@ body.light .ship-prev-time{color:#b45309}
       if(cols.category === -1 && matchAnyKeyword(h, aliases.category)){
         cols.category = i; score += 6; continue;
       }
+      // Separate Date column from Time column (unless combined "ngày giờ")
+      if(cols.date === -1 && matchAnyKeyword(h, aliases.date || ["ngay","date"]) && !/\b(?:gio|time|thoi gian)\b/.test(h)){
+        cols.date = i; score += 6; continue;
+      }
+      if(cols.time === -1 && matchAnyKeyword(h, aliases.time)){
+        cols.time = i; score += 6; continue;
+      }
+      if(cols.channel === -1 && matchAnyKeyword(h, aliases.channel || ["tuyen luong","luong","tuyen"])){
+        cols.channel = i; score += 4; continue;
+      }
       if(cols.from === -1 && matchAnyKeyword(h, aliases.from)){
         cols.from = i; score += 6; continue;
       }
@@ -854,12 +869,6 @@ body.light .ship-prev-time{color:#b45309}
       }
       if(cols.route === -1 && matchAnyKeyword(h, aliases.route)){
         cols.route = i; score += 5; continue;
-      }
-      if(cols.time === -1 && matchAnyKeyword(h, aliases.time)){
-        cols.time = i; score += 6; continue;
-      }
-      if(cols.date === -1 && /\b(?:ngay|date)\b/.test(h) && cols.time !== i){
-        cols.date = i; score += 4; continue;
       }
       if(cols.loa === -1 && matchAnyKeyword(h, aliases.loa)){ cols.loa = i; score += 2; continue; }
       if(cols.draft === -1 && matchAnyKeyword(h, aliases.draft)){ cols.draft = i; score += 2; continue; }
@@ -872,7 +881,7 @@ body.light .ship-prev-time{color:#b45309}
     }
 
     if(cols.name === -1) return null;
-    if(cols.time === -1 && cols.from === -1 && cols.to === -1 && cols.route === -1 && cols.category === -1) return null;
+    if(cols.time === -1 && cols.date === -1 && cols.from === -1 && cols.to === -1 && cols.route === -1 && cols.category === -1) return null;
     if(rawCellCount < rowCells.length) score -= 2;
     return { score: score, cols: cols };
   }
@@ -940,8 +949,17 @@ body.light .ship-prev-time{color:#b45309}
     return { cat: "", dateIso: "" };
   }
 
-  function detectPageBannerDate(doc, defaultDateIso){
-    // Check date input values first (most authoritative after ASP.NET POST!)
+  function detectPageBannerDate(doc, defaultDateIso, isExplicitTomorrowPage){
+    // CRITICAL: On an explicit Tomorrow POST/link page, NEVER let a generic site-header Today clock override tomorrowIso!
+    if(isExplicitTomorrowPage){
+      var inputsT = doc.querySelectorAll("input[type=text],input[type=date]");
+      for(var iT = 0; iT < inputsT.length; iT++){
+        var valT = cleanWs(inputsT[iT].getAttribute("value") || "");
+        var dtT = extractDateAndTime(valT, defaultDateIso).dateIso;
+        if(dtT === defaultDateIso) return dtT;
+      }
+      return defaultDateIso;
+    }
     var inputs = doc.querySelectorAll("input[type=text],input[type=date]");
     for(var i = 0; i < inputs.length; i++){
       var nm = ((inputs[i].getAttribute("name") || "") + " " + (inputs[i].getAttribute("id") || "")).toLowerCase();
@@ -951,7 +969,6 @@ body.light .ship-prev-time{color:#b45309}
         if(dt) return dt;
       }
     }
-    // Check headings
     var hs = doc.querySelectorAll("h1,h2,h3,h4,.title,.header-title");
     for(var j = 0; j < hs.length; j++){
       var dt2 = extractDateAndTime(hs[j].textContent || "", defaultDateIso).dateIso;
@@ -962,7 +979,11 @@ body.light .ship-prev-time{color:#b45309}
 
   function parseHtmlPages(pages, defaultDateIso, todayIso, tomorrowIso){
     var parsed = [];
-    var stats = { pages: pages.length, tablesTotal: 0, tablesMatched: 0, rawRows: 0, droppedJunk: 0, droppedOtherDate: 0 };
+    var stats = {
+      pages: pages.length, tablesTotal: 0, tablesMatched: 0,
+      rawRows: 0, droppedJunk: 0, droppedOtherDate: 0,
+      tableSamples: []
+    };
     var parser = new DOMParser();
 
     for(var pIdx = 0; pIdx < pages.length; pIdx++){
@@ -970,8 +991,10 @@ body.light .ship-prev-time{color:#b45309}
       var html = (pageObj && pageObj.html) || "";
       if(!html) continue;
 
+      var srcType = (pageObj && pageObj.sourceType) || "";
+      var isExpTom = (srcType === "tomorrow_post" || srcType === "tomorrow_query" || srcType === "tomorrow_link");
       var doc = parser.parseFromString(html, "text/html");
-      var pageDate = detectPageBannerDate(doc, defaultDateIso);
+      var pageDate = detectPageBannerDate(doc, defaultDateIso, isExpTom);
       var tables = doc.querySelectorAll("table");
       stats.tablesTotal += tables.length;
 
@@ -993,10 +1016,12 @@ body.light .ship-prev-time{color:#b45309}
 
         stats.tablesMatched++;
         var cols = bestHdr.cols;
+        var hdrNames = matrix[hdrRowIdx].cells.map(function(c){ return c.text; });
         var ctx = findSectionContextBeforeTable(table);
         var activeSectionCat = ctx.cat || "";
-        var activeDate = ctx.dateIso || pageDate || defaultDateIso;
+        var activeDate = (isExpTom ? (ctx.dateIso === tomorrowIso ? tomorrowIso : pageDate) : (ctx.dateIso || pageDate)) || defaultDateIso;
 
+        var sampleRowsCaptured = 0;
         for(var rIdx = hdrRowIdx + 1; rIdx < matrix.length; rIdx++){
           var row = matrix[rIdx].cells;
           var rawCount = matrix[rIdx].rawCellCount;
@@ -1025,6 +1050,22 @@ body.light .ship-prev-time{color:#b45309}
             continue;
           }
 
+          // Capture diagnostic sample of first 2 matched tables so user can copy exact layout if needed
+          if(stats.tableSamples.length < 3 && sampleRowsCaptured < 1){
+            sampleRowsCaptured++;
+            var samplePairs = [];
+            for(var si = 0; si < Math.min(row.length, hdrNames.length); si++){
+              if(row[si].text) samplePairs.push((hdrNames[si] || ("C" + si)) + "=" + row[si].text);
+            }
+            stats.tableSamples.push({
+              page: (pageObj && pageObj.label) || ("p" + pIdx),
+              ctxCat: activeSectionCat || "-",
+              ctxDate: activeDate || "-",
+              headers: hdrNames.join(" | "),
+              row0: samplePairs.join(" ; ")
+            });
+          }
+
           var rawFlag = cols.flag >= 0 && cols.flag < row.length ? (row[cols.flag].flagHint || row[cols.flag].text) : "";
           var rawImo = cols.imo >= 0 && cols.imo < row.length ? row[cols.imo].text : "";
           var rawMmsi = cols.mmsi >= 0 && cols.mmsi < row.length ? row[cols.mmsi].text : "";
@@ -1037,6 +1078,7 @@ body.light .ship-prev-time{color:#b45309}
           var fromTxt = cols.from >= 0 && cols.from < row.length ? row[cols.from].text : "";
           var toTxt = cols.to >= 0 && cols.to < row.length ? row[cols.to].text : "";
           var routeTxt = cols.route >= 0 && cols.route < row.length ? row[cols.route].text : "";
+          var channelTxt = cols.channel >= 0 && cols.channel < row.length ? row[cols.channel].text : "";
 
           if(!fromTxt && !toTxt && routeTxt){
             var sp = splitRouteFromTo(routeTxt);
@@ -1047,20 +1089,24 @@ body.light .ship-prev-time{color:#b45309}
             ? (fromTxt + " → " + toTxt)
             : (routeTxt || toTxt || fromTxt || "");
 
+          // ALWAYS scan both date & time columns AND every other non-metric cell for an explicit date!
           var timeCellTxt = cols.time >= 0 && cols.time < row.length ? row[cols.time].text : "";
           var dateCellTxt = cols.date >= 0 && cols.date < row.length ? row[cols.date].text : "";
           var dt1 = extractDateAndTime(dateCellTxt + " " + timeCellTxt, activeDate);
-          var rowDate = dt1.dateIso || activeDate || defaultDateIso;
+          var explicitDate = dt1.dateIso;
           var rowTime = dt1.time;
 
-          // Fallback: scan other cells for HH:mm if time column didn't have it
-          if(!rowTime){
+          if(!explicitDate || !rowTime){
             for(var ci = 0; ci < row.length; ci++){
-              if(ci === cols.name || ci === cols.loa || ci === cols.draft || ci === cols.dwt || ci === cols.grt) continue;
-              var dtAny = extractDateAndTime(row[ci].text, rowDate);
-              if(dtAny.time){ rowTime = dtAny.time; if(!dt1.dateIso && dtAny.dateIso) rowDate = dtAny.dateIso; break; }
+              if(ci === cols.name || ci === cols.loa || ci === cols.draft || ci === cols.dwt || ci === cols.grt || ci === cols.imo || ci === cols.mmsi) continue;
+              var dtAny = extractDateAndTime(row[ci].text, activeDate);
+              if(!explicitDate && dtAny.dateIso) explicitDate = dtAny.dateIso;
+              if(!rowTime && dtAny.time) rowTime = dtAny.time;
+              if(explicitDate && rowTime) break;
             }
           }
+
+          var rowDate = explicitDate || activeDate || defaultDateIso;
 
           // Strict today / tomorrow filter — zero yesterday leak!
           if(rowDate !== todayIso && rowDate !== tomorrowIso){
@@ -1091,6 +1137,7 @@ body.light .ship-prev-time{color:#b45309}
             from: fromTxt,
             to: toTxt,
             route: displayRoute,
+            channel: channelTxt,
             loa: loa,
             draft: draft,
             dwt: dwt,
@@ -1428,7 +1475,7 @@ body.light .ship-prev-time{color:#b45309}
           }
         } catch(e){}
       }
-      if(!silent) showToast("Đang dùng bộ luật đọc v5.0.0 tích hợp sẵn");
+      if(!silent) showToast("Đang dùng bộ luật đọc v5.0.1 tích hợp sẵn");
     });
   }
 
@@ -1470,7 +1517,7 @@ body.light .ship-prev-time{color:#b45309}
     return JSON.stringify({
       version: "1.0",
       updated_at: dates.today,
-      notes: "Xuất trực tiếp từ Lịch Tàu TP.HCM v5.0.0 cho App AI Điều Độ Sà Lan",
+      notes: "Xuất trực tiếp từ Lịch Tàu TP.HCM v5.0.1 cho App AI Điều Độ Sà Lan",
       vn_prefixes: rules.vn_ship_prefixes || DEFAULT_RULES.vn_ship_prefixes,
       imos: imos,
       ships: ships
@@ -1542,8 +1589,15 @@ body.light .ship-prev-time{color:#b45309}
       "🌐 HTTP: " + (n.httpStatus || "--") + " • Trang chính: " + (n.firstPageBytes || 0) + " bytes",
       "📄 Hôm nay: " + (n.todayPagesFetched || 0) + " trang • " + (pt.tablesMatched || 0) + "/" + (pt.tablesTotal || 0) + " bảng • " + (ct.total || 0) + " tàu (+" + (ct.added || 0) + " mới, " + (ct.changed || 0) + " đổi giờ)",
       "📄 Ngày mai (" + (n.tomorrowMethod || "--") + "): " + (n.tomorrowPagesFetched || 0) + " trang • " + (pm.tablesMatched || 0) + "/" + (pm.tablesTotal || 0) + " bảng • " + (cm.total || 0) + " tàu (+" + (cm.added || 0) + " mới, " + (cm.changed || 0) + " đổi giờ)",
-      "🔎 Ô ngày phát hiện: " + ((n.dateFields && n.dateFields.length) ? n.dateFields.join(", ") : "Không có") + " • Nút: " + (n.submitButton || "none")
+      "🔎 Ô ngày: " + ((n.dateFields && n.dateFields.length) ? n.dateFields.join(", ") : "Không có") + " • Dropdown: " + (n.dateSelect || "none") + " • Link mai: " + (n.tomorrowLinksFound || 0) + " • Nút: " + (n.submitButton || "none"),
+      "🧪 POST mai đổi HTML: " + (n.tomPostChangedHtml ? "CÓ ✓" : "KHÔNG")
     ];
+    var samples = (pt.tableSamples || []).concat(pm.tableSamples || []).slice(0, 3);
+    samples.forEach(function(sm, idx){
+      lines.push("📋 Bảng #" + (idx + 1) + " [" + sm.page + " | " + sm.ctxDate + " | " + sm.ctxCat + "]:");
+      lines.push("   Cột: " + sm.headers);
+      lines.push("   Mẫu: " + sm.row0);
+    });
     if(n.warnings && n.warnings.length){
       lines.push("⚠️ Cảnh báo: " + n.warnings.join(" | "));
     }
@@ -1682,6 +1736,7 @@ body.light .ship-prev-time{color:#b45309}
       if(it.draft) specs.push("Mớn: " + it.draft);
       if(it.dwt) specs.push("DWT: " + it.dwt);
       if(it.grt) specs.push("GRT: " + it.grt);
+      if(it.channel) specs.push("Luồng: " + it.channel);
       if(it.agent) specs.push("ĐL: " + it.agent);
       if(specs.length){
         html += '<div class="ship-specs">';
@@ -1747,6 +1802,15 @@ body.light .ship-prev-time{color:#b45309}
 
   document.getElementById("btnInstallOta").addEventListener("click", function(){
     if(latestOtaApkUrl) openExternalUrl(latestOtaApkUrl);
+  });
+
+  document.getElementById("btnCopyDiag").addEventListener("click", function(){
+    var txt = document.getElementById("diagBox").textContent || "";
+    if(!txt || txt === "Chưa có nhật ký đồng bộ."){
+      showToast("Hãy bấm Đồng bộ trước để có nhật ký chẩn đoán");
+      return;
+    }
+    copyToClipboard(txt, "✓ Đã copy chẩn đoán bảng Cảng vụ");
   });
 
   document.getElementById("btnClearData").addEventListener("click", function(){
