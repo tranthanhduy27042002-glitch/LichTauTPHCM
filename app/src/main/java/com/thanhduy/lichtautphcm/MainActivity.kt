@@ -2367,7 +2367,7 @@ class MainActivity : Activity() {
         val vfUrl = "https://www.vesselfinder.com/?name=${Uri.encode(cleanVfName)}"
         if (cleanVfName.isNotBlank()) {
             val vfBtn = Button(this).apply {
-                text = "🧭 Định vị "$cleanVfName" trên VesselFinder"
+                text = "🧭 Định vị $cleanVfName trên VesselFinder"
                 isAllCaps = false
                 textSize = 12.5f
                 setTypeface(null, Typeface.BOLD)
