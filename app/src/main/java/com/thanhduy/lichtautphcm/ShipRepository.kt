@@ -2,6 +2,7 @@ package com.thanhduy.lichtautphcm
 
 import kotlinx.coroutines.Dispatchers
 import okhttp3.ConnectionPool
+import okhttp3.ConnectionSpec
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
@@ -39,6 +40,10 @@ object ShipRepository {
 
     @Volatile
     var lastCangVuActiveUrl: String = ""
+        private set
+
+    @Volatile
+    var lastSyncDiag: String = "Chưa đồng bộ"
         private set
 
     private val vnTz: TimeZone = TimeZone.getTimeZone("Asia/Ho_Chi_Minh")
@@ -165,11 +170,12 @@ object ShipRepository {
             .cookieJar(memoryCookieJar)
             .sslSocketFactory(sslContext.socketFactory, trustAll)
             .hostnameVerifier { _, _ -> true }
+            .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS, ConnectionSpec.COMPATIBLE_TLS, ConnectionSpec.CLEARTEXT))
             .connectionPool(ConnectionPool(4, 30, TimeUnit.SECONDS))
-            .connectTimeout(6, TimeUnit.SECONDS)
-            .readTimeout(12, TimeUnit.SECONDS)
+            .connectTimeout(7, TimeUnit.SECONDS)
+            .readTimeout(14, TimeUnit.SECONDS)
             .writeTimeout(8, TimeUnit.SECONDS)
-            .callTimeout(18, TimeUnit.SECONDS)
+            .callTimeout(20, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(true)
             .followSslRedirects(true)
@@ -327,6 +333,15 @@ object ShipRepository {
         val ascii = stripVietnameseDiacritics(cleaned)
         val normNumbers = leadingZeroNumberRegex.replace(ascii, "$1")
         return nonAlnumRegex.replace(normNumbers, "")
+    }
+
+    fun cleanVesselNameForSearch(rawName: String): String {
+        var s = cleanShipName(rawName)
+        val noFlag = trailingParenFlagRegex.replace(s, "").trim()
+        if (noFlag.length >= 2) s = noFlag
+        val noCs = trailingCallsignRegex.replace(s, "").trim()
+        if (noCs.length >= 2) s = noCs
+        return s.trim()
     }
 
     private fun extractRouteDestination(route: String): String {
@@ -675,6 +690,7 @@ object ShipRepository {
         val errors = JSONArray()
         if (!errorMessage.isNullOrBlank()) errors.put(errorMessage)
 
+        lastSyncDiag = "Hôm nay: $cvTodayCount • Ngày mai: $cvTomCount"
         return JSONObject().apply {
             put("updatedAt", nowVnTime())
             put("syncedDateKey", todayKey)
@@ -1202,6 +1218,21 @@ object ShipRepository {
                 }
             }
 
+            // Candidate 3b: Try 2nd highest-scored submit button (if primary button was a calendar/nav control)
+            if (scoredBtns.size >= 2 && scoredBtns[1].first > 0) {
+                val btn2 = scoredBtns[1].second
+                val p2 = LinkedHashMap(cleanParams)
+                val b2Name = btn2.attr("name").trim()
+                val b2Type = btn2.attr("type").lowercase(Locale.US)
+                if (b2Type == "image") {
+                    p2["$b2Name.x"] = "12"
+                    p2["$b2Name.y"] = "12"
+                } else {
+                    p2[b2Name] = btn2.attr("value").ifBlank { btn2.text().ifBlank { "Tìm kiếm" } }
+                }
+                if (tryExecute(p2, asyncAjax = false)) return FormProbeOutcome(true, true)
+            }
+
             // Candidate 4: ASP.NET __doPostBack
             if (cleanParams.containsKey("__VIEWSTATE")) {
                 var bestTarget = ""
@@ -1298,29 +1329,21 @@ object ShipRepository {
         val tomFull = formatDateFull(tomorrowKey)
         val tomDash = formatDateDash(tomorrowKey)
 
-        // Strategy 1: Lazy HTML <form> submission:
-        // - Stops IMMEDIATELY on first non-empty Tomorrow ship list (fastest path!)
-        // - If a candidate returns empty with confirmed date, requires 2 confirmed-empty attempts when ScriptManager/AJAX exists
-        //   so an AJAX-backed Tomorrow table is NEVER skipped!
+        // Strategy 1: Try ALL form candidates (normal POST, AJAX UpdatePanel, ClientState-mutated POST, __doPostBack).
+        // Stops IMMEDIATELY on first non-empty Tomorrow ship list; NEVER prematurely aborts on an empty echo!
         var foundShips: List<JSONObject> = emptyList()
-        var confirmedEmptyCount = 0
-        val hasAjaxScriptMgr = baseDoc.select("form").any { detectScriptManagerName(it).isNotEmpty() }
-        val emptyStopThreshold = if (hasAjaxScriptMgr) 2 else 1
+        var sawConfirmedEmpty = false
         val formOutcome = submitFormCandidatesLazily(baseDoc, baseUrl, tomorrowKey, todayKey) { formHtml ->
             val ev = evaluateTomorrowCandidate(formHtml, baseHtml, sourceName, todaySigs, tomorrowKey)
             if (ev.ships.isNotEmpty()) {
                 foundShips = ev.ships
                 true
-            } else if (ev.confirmedEmpty) {
-                confirmedEmptyCount++
-                confirmedEmptyCount >= emptyStopThreshold
             } else {
+                if (ev.confirmedEmpty) sawConfirmedEmpty = true
                 false
             }
         }
-        var confirmedEmpty = confirmedEmptyCount >= emptyStopThreshold
         if (foundShips.isNotEmpty()) return TomorrowEvalResult(foundShips, confirmedEmpty = false)
-        if (confirmedEmpty) return TomorrowEvalResult(emptyList(), confirmedEmpty = true)
 
         // Strategy 2: Check iframes inside page (only if main page had no date form)
         if (!formOutcome.hadDateForm) {
@@ -1330,27 +1353,17 @@ object ShipRepository {
                     val ifHtml = runCatching { downloadHtml(src) }.getOrNull() ?: continue
                     if (sourceName == "Cảng vụ TP.HCM") lastCangVuActiveUrl = src
                     val ifDoc = Jsoup.parse(ifHtml, src)
-                    var ifEmptyCount = 0
-                    val ifThreshold = if (ifDoc.select("form").any { detectScriptManagerName(it).isNotEmpty() }) 2 else 1
                     submitFormCandidatesLazily(ifDoc, src, tomorrowKey, todayKey) { formHtml ->
                         val ev = evaluateTomorrowCandidate(formHtml, ifHtml, sourceName, todaySigs, tomorrowKey)
                         if (ev.ships.isNotEmpty()) {
                             foundShips = ev.ships
                             true
-                        } else if (ev.confirmedEmpty) {
-                            ifEmptyCount++
-                            if (ifEmptyCount >= ifThreshold) {
-                                confirmedEmpty = true
-                                true
-                            } else {
-                                false
-                            }
                         } else {
+                            if (ev.confirmedEmpty) sawConfirmedEmpty = true
                             false
                         }
                     }
                     if (foundShips.isNotEmpty()) return TomorrowEvalResult(foundShips, confirmedEmpty = false)
-                    if (confirmedEmpty) return TomorrowEvalResult(emptyList(), confirmedEmpty = true)
                 }
             }
         }
@@ -1389,7 +1402,7 @@ object ShipRepository {
             }
         }
 
-        return TomorrowEvalResult(emptyList(), confirmedEmpty = false)
+        return TomorrowEvalResult(emptyList(), confirmedEmpty = sawConfirmedEmpty)
     }
 
     private fun appendUnique(target: MutableList<JSONObject>, seen: HashSet<String>, items: List<JSONObject>) {
@@ -2947,14 +2960,19 @@ object ShipRepository {
                 val routeExcludes = listOf(
                     "ngày", "ngay", "giờ", "gio", "thời gian", "t.g", "tg", "t/g",
                     "eta", "etd", "pob", "date", "time", "dự kiến", "thực hiện", "lúc",
-                    "cập nhật", "tên tàu", "tàu đến", "tàu vào", "tàu rời", "hoa tiêu"
+                    "cập nhật", "tên tàu", "tàu đến", "tàu vào", "tàu rời", "hoa tiêu",
+                    "tuyến luồng", "tuyen luong", "luồng", "luong", "tuyến", "đại lý", "tàu lai"
                 )
                 val strictFrom = pickPlaceField(alignedHeaders, rawCells, listOf("từ cầu", "từ bến", "từ vị trí", "từ", "from"), routeExcludes)
-                val genericBerth = pickPlaceField(alignedHeaders, rawCells, listOf("cầu bến", "vị trí", "cầu", "bến"), routeExcludes)
+                val genericBerth = pickPlaceField(alignedHeaders, rawCells, listOf("vị trí neo đậu", "vị trí neo", "cầu bến", "vị trí", "cầu", "bến"), routeExcludes)
                 val toPlace = pickPlaceField(alignedHeaders, rawCells, listOf("đến cầu", "đến bến", "đến vị trí", "vào cầu", "đến", "tới", "to"), routeExcludes)
 
                 val fromPlace = strictFrom ?: genericBerth
                 val route = listOfNotNull(fromPlace, toPlace).distinct().joinToString(" → ")
+                val channel = pickField(alignedHeaders, rawCells, listOf("tuyến luồng", "tuyen luong", "luồng", "tuyến"))?.trim().orEmpty()
+                val agency = pickField(alignedHeaders, rawCells, listOf("đại lý", "dai ly", "agent", "agency"))?.trim().orEmpty()
+                val flag = pickField(alignedHeaders, rawCells, listOf("quốc tịch", "quoc tich", "cờ", "flag"))?.trim().orEmpty()
+                val callsign = pickField(alignedHeaders, rawCells, listOf("hô hiệu", "ho hieu", "callsign", "call sign"))?.trim().orEmpty()
 
                 if (route.isBlank() && looksLikePilotName(name)) {
                     continue
@@ -3015,12 +3033,12 @@ object ShipRepository {
 
                 val rawNoteCell = pickField(alignedHeaders, rawCells, listOf("ghi chú", "trạng thái", "tình trạng", "diễn giải", "note", "remark", "status")) ?: ""
                 val noteLower = rawNoteCell.lowercase(viLocale)
-                val cancelScopeText = "$noteLower $rowJoined"
 
                 val rules = ParserConfig.current
+                // Check cancel keywords STRICTLY inside Ghi chú / Trạng thái column (never rowJoined -> eliminates false 33 cancelled!)
                 val isCancelled = gridRow.rowStruck ||
                     gridRow.struckCols.contains(effectiveNameIdx) ||
-                    rules.cancelKeywords.any { cancelScopeText.contains(it) }
+                    (noteLower.isNotBlank() && rules.cancelKeywords.any { noteLower.contains(it) })
                 val noteHasReschedKw = noteLower.isNotBlank() && rules.rescheduleKeywords.any { noteLower.contains(it) }
                 var finalTimeStr = time
                 var finalOldTimeStr = timeInfo.oldTime
@@ -3061,6 +3079,10 @@ object ShipRepository {
                     put("isCancelled", isCancelled)
                     put("sortMinutes", finalSortMin)
                     put("route", route)
+                    put("channel", channel)
+                    put("agency", agency)
+                    put("flag", flag)
+                    put("callsign", callsign)
                     put("loa", dims.loa)
                     put("draft", dims.draft)
                     put("dwt", dims.dwt)

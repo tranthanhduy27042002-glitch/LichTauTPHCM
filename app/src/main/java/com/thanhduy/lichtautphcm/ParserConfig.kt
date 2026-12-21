@@ -11,7 +11,7 @@ import java.util.concurrent.TimeUnit
 object ParserConfig {
 
     private const val PREFS_NAME = "lich_tau_prefs"
-    private const val KEY_RULES_JSON = "parser_rules_cache_v28"
+    private const val KEY_RULES_JSON = "parser_rules_cache_v29"
     private const val KEY_LAST_CHECK = "parser_rules_last_check_ms"
     private const val DEFAULT_REPO = "tranthanhduy27042002-glitch/LichTauTPHCM"
     private const val MIN_AUTO_REFRESH_MS = 30L * 60L * 1000L
@@ -52,23 +52,23 @@ object ParserConfig {
 
     fun defaultRules(): Rules {
         return Rules(
-            rulesVersion = "4.3.0-local",
+            rulesVersion = "5.2.0-local",
             announcement = "",
             autoSyncMinutes = 15,
             sortMode = "az",
             urlCangVu = "https://cangvuhanghaitphcm.gov.vn/index.aspx?page=shipschedule&cat=3107",
-            urlCangVuPlan = "https://kehoach.cangvuhanghaitphcm.gov.vn/",
+            urlCangVuPlan = "https://kehoach.cangvuhanghaitphcm.gov.vn/home",
             outKeywords = listOf(
-                "tàu rời", "tàu ra", "rời cảng", "xuất bến", "xuất cảng",
+                "kế hoạch tàu rời cảng", "tàu rời cảng", "tàu rời", "tàu ra", "rời cảng", "xuất bến", "xuất cảng",
                 "tàu đi", "rời cầu", "khởi hành", "departure"
             ),
             moveKeywords = listOf(
-                "tàu dời", "dời tại cảng", "di chuyển", "dịch chuyển",
+                "kế hoạch tàu di chuyển", "tàu di chuyển", "tàu dời", "dời tại cảng", "di chuyển", "dịch chuyển",
                 "dời cầu", "chuyển vị trí", "chuyển cầu", "sang cầu",
                 "điều động nội bộ", "shifting"
             ),
             inKeywords = listOf(
-                "tàu vào", "vào cảng", "đến cảng", "nhập cảng",
+                "kế hoạch tàu đến cảng", "tàu đến cảng", "tàu vào cảng", "tàu vào", "vào cảng", "đến cảng", "nhập cảng",
                 "vào cầu", "tàu đến", "arrival"
             ),
             seaOuterPoints = listOf(
