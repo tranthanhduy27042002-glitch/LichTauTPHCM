@@ -475,13 +475,46 @@ object ShipRepository {
      * (standard single-day Cảng vụ schedule page), lock all rows on that page to Today (`preferDefaultDate = true`)
      * so no stray cell text (e.g. a Dời cảng note mentioning 19/12) can ever leak into Tomorrow and block Phase 2!
      */
+    private fun detectPrimaryInputOrTitleDate(doc: Document, validWindow: Set<String>): String? {
+        // 1. Date picker input value on Cảng vụ (e.g. <input value="21/12/2026">) is the single source of truth!
+        for (inp in doc.select("input[value], option[selected]")) {
+            val v = if (inp.tagName().equals("option", ignoreCase = true)) {
+                "${inp.text()} ${inp.attr("value")}"
+            } else {
+                inp.attr("value")
+            }
+            extractDateKey(v, validWindow, allowShortDate = false)?.let { return it }
+        }
+        // 2. Main schedule title ("Kế hoạch điều động tàu ngày 21/12/2026")
+        for (h in doc.select("h1, h2, h3, h4, .title, .page-title, strong, b, span, div")) {
+            if (h.selectFirst("table") != null) continue
+            val t = h.text().trim()
+            if (t.length in 10..120) {
+                val low = t.lowercase(viLocale)
+                if (low.contains("kế hoạch") && (low.contains("điều động") || low.contains("ngày"))) {
+                    extractDateKey(t, validWindow, allowShortDate = true)?.let { return it }
+                }
+            }
+        }
+        return null
+    }
+
     private fun parseCangVuTodayDoc(doc: Document, todayKey: String, tomorrowKey: String): List<JSONObject> {
-        val isSingleDayToday = htmlConfirmsDateDoc(doc, todayKey) && !htmlConfirmsDateDoc(doc, tomorrowKey)
+        val ctxWin = buildContextDateWindow()
+        val primaryPageDate = detectPrimaryInputOrTitleDate(doc, ctxWin)
+        // On Cảng vụ single-day pages, if the date input/title is Today (or null when default page is Today),
+        // ALWAYS lock preferDefaultDate = true so Table 1 (Cập cảng) can NEVER be dropped by stray dates!
+        val lockToToday = (primaryPageDate == todayKey) ||
+            (primaryPageDate == null && htmlConfirmsDateDoc(doc, todayKey))
+        if (primaryPageDate != null && primaryPageDate < todayKey) {
+            // Page is still showing yesterday -> return empty so fetchTodayPriority actively queries Today via form!
+            return emptyList()
+        }
         return parseHtmlTablesDoc(
             doc = doc,
             sourceName = "Cảng vụ TP.HCM",
-            defaultDateKey = todayKey,
-            preferDefaultDate = isSingleDayToday
+            defaultDateKey = if (primaryPageDate == tomorrowKey) tomorrowKey else todayKey,
+            preferDefaultDate = lockToToday || (primaryPageDate == tomorrowKey)
         )
     }
 
@@ -722,7 +755,10 @@ object ShipRepository {
 
             val dateKey = copy.optString("dateKey")
             val type = copy.optString("type")
-            val key = "$dateKey|$type|$canon"
+            val timePart = copy.optString("time").trim()
+            val routePart = copy.optString("route").trim().lowercase(viLocale)
+            val slotKey = if (timePart.isNotBlank()) timePart else routePart
+            val key = "$dateKey|$type|$canon|$slotKey"
 
             val existing = byKey[key]
             if (existing == null) {
@@ -1827,7 +1863,7 @@ object ShipRepository {
         val hasOut = joined.contains("giờ rời") || joined.contains("ngày rời") || joined.contains("etd")
         val hasMove = hasFromAndToBerth || joined.contains("giờ dời") || joined.contains("ngày dời") ||
             joined.contains("di chuyển") || joined.contains("chuyển cầu")
-        val hasIn = joined.contains("giờ vào") || joined.contains("ngày vào") || joined.contains("ngày đến") || joined.contains("eta")
+        val hasIn = joined.contains("giờ vào") || joined.contains("ngày vào") || joined.contains("ngày đến") || joined.contains("dự kiến đến") || joined.contains("eta")
         val matchedCount = (if (hasIn) 1 else 0) + (if (hasOut) 1 else 0) + (if (hasMove) 1 else 0)
         if (matchedCount != 1) return null
         return when {
@@ -2939,10 +2975,10 @@ object ShipRepository {
                 val nameLow = name.lowercase(viLocale).trim()
                 if (name.length < 2 || ParserConfig.current.skipShipNames.any { nameLow == it } || name.matches(digitsOnlyRegex)) continue
 
-                // STRICT VESSEL DIMENSION CHECK (LOA / Mớn / DWT / GRT):
-                // Real ships ALWAYS carry technical vessel dimensions; pilot rows NEVER do!
+                // Vessel dimensions (LOA / Mớn / DWT / GRT):
+                // Accept rows with dimensions OR with an explicit numeric STT (preserves barges/tugs/coastal vessels on Cảng vụ!)
                 val dims = extractVesselDimensions(alignedHeaders, rawCells)
-                if (!dims.hasAny) {
+                if (!dims.hasAny && !hasSttFirst) {
                     val parentShip = lastShipInTable
                     if (parentShip != null) {
                         mergeContinuationIntoParent(parentShip, alignedHeaders, rawCells, gridRow.carriedCols)

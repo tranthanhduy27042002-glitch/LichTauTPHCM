@@ -63,7 +63,7 @@ class MainActivity : Activity() {
 
     private companion object {
         const val PREFS = "lich_tau_prefs"
-        const val K_CACHE = "ship_cache_v30"
+        const val K_CACHE = "ship_cache_v31"
         const val K_TIME_HIST = "ship_time_hist_v6"
         const val K_LAST_OTA_CHECK = "last_ota_check_ms"
         const val K_REPO = "ota_repo_v1"
@@ -482,7 +482,7 @@ class MainActivity : Activity() {
         }
         titleTv = TextView(this).apply {
             text = "Lịch Tàu TP.HCM"
-            textSize = 16.5f
+            textSize = 15.5f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             setTypeface(null, Typeface.BOLD)
@@ -874,7 +874,7 @@ class MainActivity : Activity() {
         val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         // Clean up any legacy cache keys on upgrade
         val ed = prefs.edit()
-        for (v in 1..29) ed.remove("ship_cache_v$v")
+        for (v in 1..30) ed.remove("ship_cache_v$v")
         for (hv in 1..5) ed.remove("ship_time_hist_v$hv")
         ed.apply()
 
