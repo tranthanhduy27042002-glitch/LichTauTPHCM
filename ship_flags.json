@@ -1,0 +1,50 @@
+{
+  "version": "1.0",
+  "updated_at": "2026-12-21",
+  "notes": "Danh bạ quốc tịch tàu đồng bộ tự động từ Cảng vụ Hàng hải TP.HCM (vn = Tàu Việt Nam, foreign = Tàu nước ngoài). Thêm \"manual\": true để khóa chỉnh sửa thủ công.",
+  "vn_prefixes": [
+    "VIET THUAN",
+    "DONG BAC",
+    "HAI AN",
+    "TRUONG THANH",
+    "HOANG ANH",
+    "VIET HAI",
+    "THANH DAT",
+    "THANH CONG",
+    "PHUONG DONG",
+    "VINASHIP",
+    "VOSCO",
+    "NOSCO",
+    "BIEN DONG",
+    "VINALINES",
+    "TAN CANG",
+    "PETROLIMEX",
+    "SAI GON",
+    "HA LONG",
+    "HAI PHONG",
+    "NAM PHAT",
+    "PHUC THUAN",
+    "AN BINH",
+    "BINH MINH",
+    "QUOC BAO",
+    "HOA BINH",
+    "DAI DUONG",
+    "THAI BINH",
+    "THANG LONG",
+    "MINH KHANG",
+    "GIA BAO",
+    "PHU AN",
+    "TIN NGHIA",
+    "SONG THAO",
+    "VIET LONG",
+    "TIEN PHONG",
+    "HOANG GIA"
+  ],
+  "imos": {},
+  "ships": {
+    "VIET THUAN 11-07": {
+      "flag": "vn",
+      "country": "VN"
+    }
+  }
+}
