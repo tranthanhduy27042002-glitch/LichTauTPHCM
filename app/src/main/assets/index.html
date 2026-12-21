@@ -1,579 +1,1852 @@
 <!DOCTYPE html>
 <html lang="vi">
 <head>
-<meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-<title>Lịch Tàu TP.HCM</title>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="theme-color" content="#0b1120">
+<title>Lịch Tàu TP.HCM v5.0.0</title>
 <style>
-  :root {
-    --bg: #0b1220;
-    --card: #131c2e;
-    --card-border: #1f2d47;
-    --text: #f1f5f9;
-    --muted: #94a3b8;
-    --accent: #38bdf8;
-    --in: #22c55e;
-    --out: #f59e0b;
-    --move: #a855f7;
-  }
-  body.light {
-    --bg: #f1f5f9;
-    --card: #ffffff;
-    --card-border: #e2e8f0;
-    --text: #0f172a;
-    --muted: #64748b;
-    --accent: #0284c7;
-  }
-  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-  body {
-    margin: 0;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    background: var(--bg);
-    color: var(--text);
-    padding: 12px 12px 28px;
-  }
-  .ota-banner {
-    display: none;
-    background: linear-gradient(135deg, #0284c7, #1d4ed8);
-    color: #fff;
-    border-radius: 14px;
-    padding: 10px 12px;
-    margin-bottom: 10px;
-    font-size: 12px;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-  }
-  .ota-banner.show { display: flex; }
-  .ota-banner button {
-    background: #fff;
-    color: #0369a1;
-    padding: 6px 10px;
-    border-radius: 10px;
-    font-size: 12px;
-    font-weight: 700;
-    white-space: nowrap;
-  }
-  .header {
-    background: var(--card);
-    border: 1px solid var(--card-border);
-    border-radius: 18px;
-    padding: 12px;
-    margin-bottom: 12px;
-  }
-  .header-top {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-  }
-  .title-wrap { min-width: 0; flex: 1; }
-  .title-wrap h1 { margin: 0; font-size: 17px; font-weight: 700; }
-  .title-wrap small { color: var(--muted); font-size: 11px; display: block; margin-top: 2px; }
-  .actions { display: flex; gap: 6px; flex-shrink: 0; }
-  button {
-    border: none;
-    border-radius: 12px;
-    font-weight: 600;
-    cursor: pointer;
-    font-size: 13px;
-  }
-  .btn-icon {
-    background: rgba(148,163,184,0.15);
-    color: var(--text);
-    width: 36px; height: 36px;
-    font-size: 15px;
-  }
-  .btn-sync {
-    background: #0284c7;
-    color: #fff;
-    padding: 0 12px;
-    height: 36px;
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    white-space: nowrap;
-  }
-  .btn-sync.loading { opacity: 0.65; pointer-events: none; }
-  .meta-row {
-    display: flex;
-    justify-content: space-between;
-    gap: 8px;
-    margin-top: 10px;
-    padding-top: 8px;
-    border-top: 1px solid var(--card-border);
-    font-size: 12px;
-    color: var(--muted);
-  }
-  .alert {
-    display: none;
-    background: rgba(245, 158, 11, 0.14);
-    border: 1px solid rgba(245, 158, 11, 0.45);
-    color: #fcd34d;
-    border-radius: 14px;
-    padding: 10px 12px;
-    font-size: 12px;
-    margin-bottom: 12px;
-    line-height: 1.45;
-  }
-  body.light .alert { color: #92400e; }
-  .quick-links {
-    display: flex;
-    gap: 8px;
-    margin-top: 8px;
-    flex-wrap: wrap;
-  }
-  .quick-links button {
-    background: rgba(56, 189, 248, 0.16);
-    color: var(--accent);
-    padding: 6px 10px;
-    font-size: 12px;
-    border-radius: 10px;
-  }
-  .stats {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 10px;
-    margin-bottom: 12px;
-  }
-  .stat {
-    background: var(--card);
-    border: 2px solid var(--card-border);
-    border-radius: 16px;
-    padding: 12px;
-    cursor: pointer;
-  }
-  .stat.active { border-color: var(--accent); }
-  .stat-label { font-size: 13px; font-weight: 600; display: flex; justify-content: space-between; align-items: center; }
-  .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
-  .stat-num { font-size: 26px; font-weight: 800; margin: 4px 0 2px; }
-  .stat-sub { font-size: 11px; color: var(--muted); }
-  .controls {
-    display: flex;
-    gap: 8px;
-    margin-bottom: 10px;
-  }
-  input, select {
-    background: var(--card);
-    border: 1px solid var(--card-border);
-    color: var(--text);
-    border-radius: 12px;
-    padding: 10px 12px;
-    font-size: 13px;
-    outline: none;
-  }
-  input { flex: 1; min-width: 0; }
-  .list { display: flex; flex-direction: column; gap: 10px; }
-  .ship-card {
-    background: var(--card);
-    border: 1px solid var(--card-border);
-    border-left: 4px solid var(--in);
-    border-radius: 14px;
-    padding: 12px;
-  }
-  .ship-card.out { border-left-color: var(--out); }
-  .ship-card.move { border-left-color: var(--move); }
-  .ship-top {
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: 8px;
-  }
-  .ship-name { font-size: 15px; font-weight: 700; }
-  .badge {
-    font-size: 11px;
-    font-weight: 700;
-    padding: 3px 8px;
-    border-radius: 999px;
-    white-space: nowrap;
-  }
-  .badge.in { background: rgba(34,197,94,0.18); color: var(--in); }
-  .badge.out { background: rgba(245,158,11,0.18); color: var(--out); }
-  .badge.move { background: rgba(168,85,247,0.18); color: var(--move); }
-  .ship-meta { font-size: 12px; color: var(--muted); margin-top: 6px; line-height: 1.5; }
-  .empty {
-    text-align: center;
-    padding: 32px 16px;
-    color: var(--muted);
-    font-size: 13px;
-    line-height: 1.5;
-  }
-  .modal-bg {
-    display: none;
-    position: fixed;
-    inset: 0;
-    background: rgba(0,0,0,0.68);
-    z-index: 99;
-    align-items: flex-end;
-  }
-  .modal-bg.open { display: flex; }
-  .modal {
-    background: var(--card);
-    width: 100%;
-    max-height: 85vh;
-    overflow-y: auto;
-    border-radius: 20px 20px 0 0;
-    padding: 16px;
-    border-top: 1px solid var(--card-border);
-  }
-  .detail-row {
-    display: flex;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 8px 0;
-    border-bottom: 1px solid var(--card-border);
-    font-size: 13px;
-  }
-  .detail-k { color: var(--muted); }
-  .detail-v { font-weight: 600; text-align: right; }
-  .modal-actions { display: flex; gap: 8px; margin-top: 14px; }
-  .btn-primary { flex: 1; background: #0284c7; color: #fff; padding: 11px; }
-  .btn-success { flex: 1; background: #16a34a; color: #fff; padding: 11px; }
-  .btn-close { background: rgba(148,163,184,0.2); color: var(--text); padding: 11px 16px; }
-  .field-label { font-size: 12px; color: var(--muted); margin: 10px 0 5px; display: block; }
-  .full-input { width: 100%; }
-  .ota-box {
-    background: rgba(148,163,184,0.08);
-    border: 1px solid var(--card-border);
-    border-radius: 14px;
-    padding: 12px;
-    margin-top: 12px;
-    font-size: 12px;
-    line-height: 1.5;
-  }
-  .progress-wrap {
-    display: none;
-    margin-top: 10px;
-    background: rgba(148,163,184,0.2);
-    border-radius: 999px;
-    height: 8px;
-    overflow: hidden;
-  }
-  .progress-bar {
-    height: 100%;
-    width: 0%;
-    background: #22c55e;
-    transition: width 0.2s ease;
-  }
-  .footer-credit {
-    text-align: center;
-    font-size: 11px;
-    color: var(--muted);
-    margin-top: 18px;
-  }
+:root{
+  --bg:#0b1120;--card:#111a2e;--card2:#16223b;--border:#243454;
+  --text:#f1f5f9;--muted:#94a3b8;--accent:#38bdf8;--green:#10b981;
+  --blue:#3b82f6;--purple:#a855f7;--amber:#f59e0b;--red:#ef4444;
+  --shadow:0 6px 20px rgba(0,0,0,.35);
+}
+body.light{
+  --bg:#f1f5f9;--card:#ffffff;--card2:#e2e8f0;--border:#cbd5e1;
+  --text:#0f172a;--muted:#475569;--accent:#0284c7;--green:#059669;
+  --blue:#2563eb;--purple:#7c3aed;--amber:#d97706;--red:#dc2626;
+  --shadow:0 4px 14px rgba(15,23,42,.08);
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{
+  margin:0;padding:0;width:100%;max-width:100%;overflow-x:hidden;
+  background:var(--bg);color:var(--text);
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+  font-size:14px;line-height:1.45;overscroll-behavior-y:none;
+}
+button,input{font-family:inherit;color:var(--text);min-width:0}
+.app{max-width:680px;margin:0 auto;padding:10px 10px 36px}
+.top-card{
+  background:var(--card);border:1px solid var(--border);border-radius:16px;
+  padding:12px;margin-bottom:10px;box-shadow:var(--shadow);
+}
+.head-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.brand{font-size:20px;font-weight:800;line-height:1.15;letter-spacing:-.2px;min-width:0}
+.brand-sub{font-size:10.5px;color:var(--muted);font-weight:700;margin-left:5px;vertical-align:middle}
+.head-actions{display:flex;align-items:center;gap:6px;flex-shrink:0}
+.icon-btn{
+  width:38px;height:38px;border-radius:11px;background:var(--card2);
+  border:1px solid var(--border);font-size:16px;cursor:pointer;
+  display:inline-flex;align-items:center;justify-content:center;
+}
+.icon-btn:active{opacity:.8}
+.sync-btn{
+  height:38px;padding:0 13px;border-radius:11px;border:none;
+  background:linear-gradient(135deg,#059669,#10b981);color:#fff;
+  font-weight:800;font-size:13px;cursor:pointer;white-space:nowrap;
+  display:inline-flex;align-items:center;gap:5px;
+}
+.sync-btn.syncing{background:linear-gradient(135deg,#0284c7,#2563eb)}
+.sync-btn.error{background:linear-gradient(135deg,#b45309,#f59e0b)}
+.sync-btn:active{opacity:.85}
+.meta-bar{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  margin-top:9px;padding-top:8px;border-top:1px solid var(--border);
+  font-size:12px;color:var(--muted);flex-wrap:wrap;
+}
+.meta-bar strong{color:var(--text)}
+.day-tabs{
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:9px;
+}
+.day-btn{
+  background:var(--card);border:1px solid var(--border);border-radius:13px;
+  padding:10px 8px;font-size:13.5px;font-weight:800;color:var(--muted);
+  cursor:pointer;text-align:center;transition:all .15s;
+  display:flex;align-items:center;justify-content:center;gap:5px;flex-wrap:wrap;
+}
+.day-btn.active{
+  background:linear-gradient(135deg,#0284c7,#0ea5e9);border-color:#38bdf8;color:#fff;
+  box-shadow:0 4px 12px rgba(14,165,233,.28);
+}
+.day-new-dot{
+  background:#10b981;color:#fff;font-size:10px;font-weight:800;
+  border-radius:999px;padding:1px 6px;
+}
+.cat-tabs{
+  display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-bottom:9px;
+}
+.cat-btn{
+  background:var(--card);border:1.5px solid var(--border);border-radius:12px;
+  padding:8px 5px;font-size:12.5px;font-weight:800;color:var(--text);
+  cursor:pointer;display:flex;align-items:center;justify-content:center;gap:5px;
+  white-space:nowrap;overflow:hidden;
+}
+.cat-dot{width:7px;height:7px;border-radius:50%;flex-shrink:0}
+.cat-cnt{
+  background:var(--card2);border-radius:999px;padding:1px 6px;
+  font-size:11.5px;font-weight:800;color:var(--muted);
+}
+.cat-btn.arrival.active{border-color:var(--green);background:rgba(16,185,129,.14)}
+.cat-btn.arrival.active .cat-cnt{background:var(--green);color:#04120c}
+.cat-btn.departure.active{border-color:var(--blue);background:rgba(59,130,246,.14)}
+.cat-btn.departure.active .cat-cnt{background:var(--blue);color:#fff}
+.cat-btn.shifting.active{border-color:var(--purple);background:rgba(168,85,247,.14)}
+.cat-btn.shifting.active .cat-cnt{background:var(--purple);color:#fff}
+.search-row{
+  display:flex;align-items:center;gap:6px;margin-bottom:9px;
+}
+.search-wrap{position:relative;flex:1 1 auto;min-width:0}
+.search-in{
+  width:100%;background:var(--card);border:1px solid var(--border);border-radius:12px;
+  padding:10px 32px 10px 12px;font-size:14px;outline:none;
+}
+.search-in:focus{border-color:var(--accent)}
+.search-clear{
+  position:absolute;right:6px;top:50%;transform:translateY(-50%);
+  width:24px;height:24px;border-radius:50%;border:none;background:var(--card2);
+  color:var(--muted);font-size:12px;cursor:pointer;display:none;
+}
+.search-clear.show{display:inline-flex;align-items:center;justify-content:center}
+.search-btn{
+  height:40px;padding:0 14px;border-radius:12px;border:none;
+  background:linear-gradient(135deg,#0284c7,#2563eb);color:#fff;
+  font-weight:800;font-size:13px;cursor:pointer;flex-shrink:0;
+}
+.change-bar{
+  display:none;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:9px;
+}
+.change-bar.show{display:flex}
+.chg-pill{
+  background:var(--card);border:1px solid var(--border);border-radius:999px;
+  padding:4px 10px;font-size:11.5px;font-weight:700;color:var(--muted);cursor:pointer;
+}
+.chg-pill.active{border-color:var(--accent);color:var(--accent);background:rgba(56,189,248,.12)}
+.chg-pill.warn{border-color:rgba(245,158,11,.5);color:#fbbf24}
+.chg-pill.new{border-color:rgba(16,185,129,.5);color:#34d399}
+.chg-pill.bad{border-color:rgba(239,68,68,.5);color:#f87171}
+.banner-info{
+  background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.45);
+  border-radius:11px;padding:8px 10px;margin-bottom:9px;font-size:12px;
+  color:#fde68a;line-height:1.45;display:none;
+}
+body.light .banner-info{color:#92400e;background:rgba(245,158,11,.14)}
+.banner-info.show{display:block}
+.ota-bar{
+  display:none;background:linear-gradient(135deg,rgba(16,185,129,.16),rgba(56,189,248,.16));
+  border:1px solid rgba(56,189,248,.5);border-radius:12px;padding:9px 11px;
+  margin-bottom:9px;align-items:center;justify-content:space-between;gap:8px;
+}
+.ota-bar.show{display:flex}
+.ship-list{display:flex;flex-direction:column;gap:8px}
+.ship-card{
+  background:var(--card);border:1px solid var(--border);border-left:4px solid var(--green);
+  border-radius:13px;padding:10px 11px;transition:border-color .15s;
+}
+.ship-card.cat-departure{border-left-color:var(--blue)}
+.ship-card.cat-shifting{border-left-color:var(--purple)}
+.ship-card.is-changed{
+  border-color:rgba(245,158,11,.65);border-left-color:var(--amber);
+  background:linear-gradient(135deg,rgba(245,158,11,.10),var(--card));
+}
+.ship-card.is-cancelled{
+  border-color:rgba(239,68,68,.65);border-left-color:var(--red);
+  background:linear-gradient(135deg,rgba(239,68,68,.10),var(--card));
+  opacity:.82;
+}
+.ship-top{display:flex;align-items:flex-start;justify-content:space-between;gap:8px}
+.ship-name-wrap{min-width:0;flex:1 1 auto}
+.ship-name{
+  font-weight:800;font-size:15px;color:var(--text);line-height:1.25;
+  word-break:break-word;
+}
+.ship-card.is-cancelled .ship-name{text-decoration:line-through;color:var(--red)}
+.ship-badges{display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin-top:3px}
+.tag{
+  font-size:10.5px;font-weight:700;border-radius:6px;padding:1.5px 6px;
+  background:var(--card2);border:1px solid var(--border);color:var(--muted);
+  white-space:nowrap;
+}
+.tag.vn{background:rgba(16,185,129,.15);border-color:rgba(16,185,129,.42);color:#34d399}
+.tag.foreign{background:rgba(245,158,11,.15);border-color:rgba(245,158,11,.45);color:#fbbf24}
+.tag.new{background:rgba(16,185,129,.22);border-color:rgba(16,185,129,.55);color:#34d399}
+.tag.changed{background:rgba(245,158,11,.22);border-color:rgba(245,158,11,.6);color:#fbbf24}
+.tag.cancelled{background:rgba(239,68,68,.22);border-color:rgba(239,68,68,.6);color:#f87171}
+body.light .tag.vn,body.light .tag.new{color:#047857}
+body.light .tag.foreign,body.light .tag.changed{color:#b45309}
+body.light .tag.cancelled{color:#b91c1c}
+.ship-time-box{text-align:right;flex-shrink:0}
+.ship-time{
+  font-size:14px;font-weight:800;color:var(--accent);
+  background:var(--card2);border:1px solid var(--border);border-radius:8px;
+  padding:3px 8px;display:inline-block;white-space:nowrap;
+}
+.ship-card.is-changed .ship-time{
+  background:rgba(245,158,11,.2);border-color:rgba(245,158,11,.6);color:#fbbf24;
+}
+body.light .ship-card.is-changed .ship-time{color:#b45309}
+.ship-prev-time{
+  font-size:11px;color:#fbbf24;margin-top:2px;font-weight:700;
+}
+body.light .ship-prev-time{color:#b45309}
+.ship-route{
+  margin-top:7px;font-size:13px;color:var(--text);font-weight:600;
+  display:flex;align-items:baseline;gap:6px;line-height:1.35;
+}
+.ship-specs{
+  display:flex;flex-wrap:wrap;gap:5px;margin-top:6px;font-size:11.5px;color:var(--muted);
+}
+.spec-pill{
+  background:var(--bg);border:1px solid var(--border);border-radius:6px;
+  padding:2px 6px;
+}
+.ship-note{
+  margin-top:5px;font-size:11.5px;color:var(--accent);line-height:1.35;
+}
+.ship-actions{
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;
+  margin-top:8px;padding-top:8px;border-top:1px dashed var(--border);
+}
+.act-btn{
+  background:var(--card2);border:1px solid var(--border);border-radius:9px;
+  padding:6px 8px;font-size:12px;font-weight:700;cursor:pointer;
+  display:inline-flex;align-items:center;justify-content:center;gap:5px;
+}
+.act-btn:active{opacity:.8}
+.empty-box{
+  text-align:center;color:var(--muted);padding:44px 16px;font-size:13.5px;
+  line-height:1.55;
+}
+.toast{
+  position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:99;
+  background:#0f172a;color:#f8fafc;border:1px solid #38bdf8;
+  padding:8px 15px;border-radius:999px;font-size:12.5px;font-weight:700;
+  box-shadow:0 8px 24px rgba(0,0,0,.45);display:none;max-width:92vw;text-align:center;
+}
+.toast.show{display:block}
+.modal-bg{
+  position:fixed;inset:0;z-index:80;background:rgba(2,6,23,.78);
+  display:none;align-items:flex-end;justify-content:center;
+}
+.modal-bg.open{display:flex}
+.modal-sheet{
+  background:var(--card);border-top:1px solid var(--border);
+  border-radius:18px 18px 0 0;width:100%;max-width:680px;max-height:86vh;
+  display:flex;flex-direction:column;overflow:hidden;
+}
+.modal-head{
+  padding:12px 14px;border-bottom:1px solid var(--border);
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+}
+.modal-body{padding:12px 14px 24px;overflow-y:auto;display:flex;flex-direction:column;gap:9px}
+.m-btn{
+  width:100%;padding:10px 12px;border-radius:11px;border:1px solid var(--border);
+  background:var(--card2);font-size:13px;font-weight:700;cursor:pointer;
+  display:flex;align-items:center;justify-content:center;gap:6px;
+}
+.m-btn.primary{background:linear-gradient(135deg,#0284c7,#2563eb);border:none;color:#fff}
+.m-btn.green{background:linear-gradient(135deg,#059669,#10b981);border:none;color:#fff}
+.m-btn.danger{background:rgba(239,68,68,.14);border-color:rgba(239,68,68,.45);color:#f87171}
+.diag-box{
+  background:var(--bg);border:1px solid var(--border);border-radius:10px;
+  padding:9px 10px;font-size:11.5px;color:var(--muted);line-height:1.5;
+  white-space:pre-wrap;word-break:break-word;
+}
+.small-note{font-size:11.5px;color:var(--muted);line-height:1.45}
 </style>
 </head>
 <body>
 
-<div class="ota-banner" id="otaBanner">
-  <span id="otaBannerText">Có bản cập nhật mới!</span>
-  <button type="button" onclick="openSettings()">Cập nhật ngay</button>
-</div>
+<div id="toast" class="toast"></div>
 
-<div class="header">
-  <div class="header-top">
-    <div class="title-wrap">
-      <h1>Lịch Tàu TP.HCM</h1>
-      <small id="statusText">Đang khởi động...</small>
+<div class="app">
+  <div id="otaBar" class="ota-bar">
+    <div>
+      <div style="font-weight:800;font-size:13px;color:var(--accent)">🚀 Có bản cập nhật OTA mới!</div>
+      <div id="otaBarSub" style="font-size:11.5px;color:var(--muted)"></div>
     </div>
-    <div class="actions">
-      <button type="button" class="btn-icon" onclick="toggleTheme()" title="Sáng/Tối">☀️</button>
-      <button type="button" class="btn-icon" onclick="openSettings()" title="Cài đặt & OTA">⚙️</button>
-      <button type="button" class="btn-sync" id="syncBtn" onclick="triggerSync()">↻ Đồng bộ</button>
-    </div>
+    <button type="button" class="sync-btn" style="height:32px;padding:0 11px;font-size:12px" id="btnInstallOta">Tải APK</button>
   </div>
-  <div class="meta-row">
-    <span id="updatedAt">Cập nhật: --</span>
-    <span id="sourceStats">Cảng vụ: 0 • Hoa tiêu: 0</span>
-  </div>
-</div>
 
-<div class="alert" id="errorBox"></div>
-
-<div class="stats">
-  <div class="stat active" data-type="all" onclick="setType('all')">
-    <div class="stat-label">Tất cả <span class="dot" style="background:#94a3b8"></span></div>
-    <div class="stat-num" id="cntAll">0</div>
-    <div class="stat-sub">Tổng lượt tàu</div>
-  </div>
-  <div class="stat" data-type="in" onclick="setType('in')">
-    <div class="stat-label" style="color:var(--in)">Tàu Vào <span class="dot" style="background:var(--in)"></span></div>
-    <div class="stat-num" id="cntIn" style="color:var(--in)">0</div>
-    <div class="stat-sub">Đến cảng / Vào cầu</div>
-  </div>
-  <div class="stat" data-type="out" onclick="setType('out')">
-    <div class="stat-label" style="color:var(--out)">Tàu Ra <span class="dot" style="background:var(--out)"></span></div>
-    <div class="stat-num" id="cntOut" style="color:var(--out)">0</div>
-    <div class="stat-sub">Rời cảng / Xuất bến</div>
-  </div>
-  <div class="stat" data-type="move" onclick="setType('move')">
-    <div class="stat-label" style="color:var(--move)">Di Chuyển <span class="dot" style="background:var(--move)"></span></div>
-    <div class="stat-num" id="cntMove" style="color:var(--move)">0</div>
-    <div class="stat-sub">Dời cầu / Chuyển vị trí</div>
-  </div>
-</div>
-
-<div class="controls">
-  <input id="searchInput" type="text" placeholder="Tìm tên tàu, bến, đại lý..." oninput="render()" />
-  <select id="sourceFilter" onchange="render()">
-    <option value="all">Tất cả nguồn</option>
-    <option value="Cảng vụ TP.HCM">Cảng vụ TP.HCM</option>
-    <option value="Hoa tiêu Miền Nam">Hoa tiêu Miền Nam</option>
-  </select>
-</div>
-
-<div class="list" id="shipList">
-  <div class="empty">Đang kết nối dữ liệu trực tiếp...</div>
-</div>
-
-<div class="footer-credit" id="footerCredit">Lịch Tàu TP.HCM • Người phát triển: by ThanhDuy2k2</div>
-
-<div class="modal-bg" id="detailModal" onclick="if(event.target===this) closeModal('detailModal')">
-  <div class="modal">
-    <h3 id="modalTitle" style="margin:0 0 10px"></h3>
-    <div id="modalBody"></div>
-    <div class="modal-actions">
-      <button type="button" class="btn-primary" onclick="copyCurrentShip()">📋 Sao chép gửi Zalo</button>
-      <button type="button" class="btn-close" onclick="closeModal('detailModal')">Đóng</button>
-    </div>
-  </div>
-</div>
-
-<div class="modal-bg" id="settingsModal" onclick="if(event.target===this) closeModal('settingsModal')">
-  <div class="modal">
-    <h3 style="margin:0 0 6px">⚙️ Cài đặt & Cập nhật OTA</h3>
-    <div style="font-size:12px;color:var(--muted);margin-bottom:10px">
-      Phiên bản hiện tại: <b id="curVersionText">v1.2.0 (3)</b> • Người phát triển: <b>by ThanhDuy2k2</b>
-    </div>
-
-    <label class="field-label">Kho lưu trữ GitHub (owner/repo hoặc link version.json):</label>
-    <input id="otaRepoInput" class="full-input" type="text" placeholder="tranthanhduy27042002-glitch/LichTauTPHCM" />
-
-    <div class="ota-box">
-      <div id="otaStatusMsg">Nhấn <b>Kiểm tra cập nhật</b> để kiểm tra bản mới nhất từ GitHub Releases.</div>
-      <div class="progress-wrap" id="otaProgressWrap">
-        <div class="progress-bar" id="otaProgressBar"></div>
+  <div class="top-card">
+    <div class="head-row">
+      <div class="brand">Lịch Tàu<br>TP.HCM <span class="brand-sub" id="verTag">v5.0.0</span></div>
+      <div class="head-actions">
+        <button type="button" class="icon-btn" id="btnTheme" title="Đổi giao diện sáng/tối">☀️</button>
+        <button type="button" class="icon-btn" id="btnSettings" title="Cài đặt & Chẩn đoán">⚙️</button>
+        <button type="button" class="sync-btn" id="btnSync">✓ Đã đồng bộ</button>
       </div>
     </div>
-
-    <div class="quick-links">
-      <button type="button" onclick="openSourceUrl('https://www.pilotcosouth.vn/ke-hoach-dieu-dong-tau')">🌐 Mở Hoa tiêu</button>
-      <button type="button" onclick="openSourceUrl('https://cangvuhanghaitphcm.gov.vn/index.aspx?page=shipschedule&cat=3107')">🌐 Mở Cảng vụ</button>
+    <div class="meta-bar">
+      <span id="metaUpdated">Cập nhật: Chưa đồng bộ</span>
+      <span id="metaCount">Cảng vụ: <strong>0 lượt</strong></span>
     </div>
+  </div>
 
-    <div class="modal-actions">
-      <button type="button" class="btn-primary" id="btnCheckOta" onclick="checkOta(false)">🔍 Kiểm tra cập nhật</button>
-      <button type="button" class="btn-success" id="btnInstallOta" style="display:none" onclick="startOtaDownload()">⬇️ Tải & Cài đặt</button>
-      <button type="button" class="btn-close" onclick="closeModal('settingsModal')">Đóng</button>
+  <div class="day-tabs">
+    <button type="button" class="day-btn active" id="tabToday" data-day="today">Hôm nay</button>
+    <button type="button" class="day-btn" id="tabTomorrow" data-day="tomorrow">Ngày mai</button>
+  </div>
+
+  <div class="cat-tabs">
+    <button type="button" class="cat-btn arrival active" data-cat="arrival">
+      <span class="cat-dot" style="background:var(--green)"></span>
+      <span>Cập cảng</span>
+      <span class="cat-cnt" id="cntArrival">0</span>
+    </button>
+    <button type="button" class="cat-btn departure" data-cat="departure">
+      <span class="cat-dot" style="background:var(--blue)"></span>
+      <span>Rời cảng</span>
+      <span class="cat-cnt" id="cntDeparture">0</span>
+    </button>
+    <button type="button" class="cat-btn shifting" data-cat="shifting">
+      <span class="cat-dot" style="background:var(--purple)"></span>
+      <span>Dời cảng</span>
+      <span class="cat-cnt" id="cntShifting">0</span>
+    </button>
+  </div>
+
+  <div class="search-row">
+    <div class="search-wrap">
+      <input type="text" id="searchInput" class="search-in" placeholder="Nhập tên tàu..." autocomplete="off">
+      <button type="button" id="btnClearSearch" class="search-clear" aria-label="Xóa tìm kiếm">✕</button>
+    </div>
+    <button type="button" id="btnSearch" class="search-btn">🔍 Tìm</button>
+  </div>
+
+  <div id="changeBar" class="change-bar"></div>
+  <div id="infoBanner" class="banner-info"></div>
+  <div id="shipList" class="ship-list"></div>
+</div>
+
+<!-- Settings & Diagnostics Modal -->
+<div id="settingsModal" class="modal-bg">
+  <div class="modal-sheet">
+    <div class="modal-head">
+      <strong style="font-size:15px">⚙️ Cài đặt &amp; Dữ liệu Cảng vụ</strong>
+      <button type="button" class="icon-btn" style="width:32px;height:32px;font-size:13px" id="btnCloseSettings">✕</button>
+    </div>
+    <div class="modal-body">
+      <button type="button" class="m-btn green" id="btnForceSync">🔄 Đồng bộ mới hoàn toàn (không cache)</button>
+      <button type="button" class="m-btn primary" id="btnExportFlags">📋 Copy ship_flags.json cho App AI (<span id="flagBankCount">0</span> tàu)</button>
+      <button type="button" class="m-btn" id="btnReloadRules">📥 Cập nhật luật đọc từ GitHub (parser_rules.json)</button>
+      <button type="button" class="m-btn" id="btnCheckOta">🚀 Kiểm tra bản cập nhật APK (OTA)</button>
+      <button type="button" class="m-btn danger" id="btnClearData">🗑️ Xóa bộ nhớ đệm lịch tàu</button>
+      <div class="small-note" id="rulesStatusText">Luật đọc: v5.0.0 (mặc định tích hợp)</div>
+      <div class="diag-box" id="diagBox">Chưa có nhật ký đồng bộ.</div>
     </div>
   </div>
 </div>
 
 <script>
-  window.onerror = function(msg, src, line) {
-    var box = document.getElementById('errorBox');
-    if (box) {
-      box.style.display = 'block';
-      box.textContent = 'Lỗi giao diện (dòng ' + line + '): ' + msg;
-    }
+(function(){
+  "use strict";
+
+  var APP_VER = "5.0.0";
+  var APP_CODE = 500;
+  var STORAGE_KEY = "lichtau_tphcm_v50_state";
+  var FLAG_BANK_KEY = "lichtau_tphcm_v50_flagbank";
+  var RULES_CACHE_KEY = "lichtau_tphcm_v50_rules";
+
+  var RULES_URL = "https://raw.githubusercontent.com/tranthanhduy27042002-glitch/LichTauTPHCM/main/ota/parser_rules.json";
+  var OTA_URL = "https://raw.githubusercontent.com/tranthanhduy27042002-glitch/LichTauTPHCM/main/ota/version.json";
+
+  var DEFAULT_RULES = {"version": "5.0.0", "updated_at": "2026-12-21", "source_url": "https://cangvuhanghaitphcm.gov.vn/index.aspx?page=shipschedule&cat=3107", "tomorrow_cutoff_hour": 15, "category_keywords": {"arrival": ["tau vao", "cap cang", "nhap cang", "vao cang", "cap cau", "vao cau", "tau den", "den cang", "cap ben", "vao ben", "vao luong", "tu bien", "arrival", "arrivals", "inward", "inbound", "entering", "vao neo"], "departure": ["tau roi", "roi cang", "xuat cang", "roi cau", "tau di", "di bien", "ra bien", "roi ben", "xuat ben", "ra luong", "roi neo", "departure", "departures", "outward", "outbound", "leaving", "sailing"], "shifting": ["doi cang", "di chuyen", "dieu dong", "chuyen cau", "chuyen vi tri", "chuyen ben", "doi cau", "doi vi tri", "noi bo", "keo lai", "dao cau", "shifting", "shift", "movement", "movements", "relocation"]}, "external_locations": ["bien", "ngoai bien", "di bien", "ra bien", "tu bien", "sea", "open sea", "ocean", "vung tau", "vt", "phao so 0", "phao 0", "p0", "p.0", "zero", "tram hoa tieu", "ganh rai", "bai truoc", "sao mai", "ben dinh", "cat lo", "vietsovpetro", "ngoai khu vuc", "nuoc ngoai", "quoc te", "cang khac", "foreign", "abroad", "hai phong", "da nang", "quy nhon", "nha trang", "dung quat", "nghi son", "cam pha", "hon gai", "cai lan", "chan may", "vung ang", "cua lo", "chu lai", "phu my", "cai mep", "thi vai", "ba ria", "brvt", "go dau", "vedan", "ong keo", "my thoi", "can tho", "vinh long", "dong thap", "sa dec", "cao lanh", "kien giang", "phu quoc", "nam can", "ca mau", "my tho", "ben tre", "tra vinh", "singapore", "hong kong", "hongkong", "china", "trung quoc", "shanghai", "shekou", "ningbo", "qingdao", "xiamen", "guangzhou", "nansha", "shenzhen", "malaysia", "port klang", "pasir gudang", "penang", "tanjung pelepas", "thailand", "thai lan", "bangkok", "laem chabang", "map ta phut", "indonesia", "jakarta", "surabaya", "belawan", "balikpapan", "batam", "cambodia", "campuchia", "phnom penh", "sihanoukville", "korea", "han quoc", "busan", "incheon", "ulsan", "pyeongtaek", "japan", "nhat ban", "tokyo", "yokohama", "osaka", "kobe", "nagoya", "hakata", "taiwan", "dai loan", "kaohsiung", "keelung", "taichung", "philippines", "manila", "cebu", "subic", "myanmar", "yangon", "india", "an do", "chennai", "mumbai", "australia", "uc", "brunei", "russia", "nga"], "internal_locations": ["cat lai", "tccl", "tan cang", "phu huu", "tcph", "sp-itc", "spitc", "saigon petro", "sg petro", "petec", "kho cat lai", "xm ha tien", "khanh hoi", "nha rong", "cang sai gon", "ben nghe", "tan thuan", "lotus", "loutus", "bong sen", "vict", "cau phu my", "rau qua", "vegetexco", "nha be", "tong kho", "petrolimex", "vina gas", "saigon gas", "kvk", "pvoil", "vinh hung", "hiep phuoc", "sghp", "spct", "tchp", "insee", "holcim", "fico", "chinfon", "long an", "laip", "phuoc an", "pap", "thieng lieng", "t.lieng", "go gia", "long tau", "soai rap", "bo bang", "phuoc khanh", "binh khanh", "mui den do", "duong thuy", "sowatco", "phuoc long", "hai long", "hai an", "hung thai", "bvp", "btl", "nb12", "b20", "phao", "khu neo", "cau cang", "ben cang", "p.", "c.", "k1", "k2", "k3", "k4", "k5", "k6", "k7", "k8", "k9", "k10", "k11", "k12", "k13", "k15", "k16", "k17", "k18", "bn1", "bn2", "bn3", "bn4", "tt1", "tt2", "tl1", "tl2", "tl3", "tl4", "tl5", "tl6", "tl7", "tl8", "tl9", "tl10", "tl11", "sr1", "sr2", "sr3", "sr4", "sr5", "sr6", "sr7", "sr8", "bp1", "bp2", "bp3", "bp4", "bp5", "bp6", "bp7", "bp8", "bp9", "bp10", "nb1", "nb2", "nb3", "nb4", "nb5", "nb6", "nb7", "nb8", "nb9", "nb10", "nb11", "nb12", "dt1", "dt2", "dt3", "pl1", "pl2", "pl3", "hl1", "hl2", "hl3", "gg1", "gg2", "gg3", "gg4", "gg5", "gg6", "cl1", "cl2", "cl3", "lt1", "lt2", "lt3"], "header_aliases": {"name": ["ten tau", "vessel name", "ship name", "name of vessel", "ten phuong tien", "tau", "vessel", "ship"], "flag": ["quoc tich", "co tau", "nationality", "flag", "flag state", "quoc gia", "country"], "category": ["loai", "trang thai", "tinh trang", "tac nghiep", "hinh thuc", "type", "status", "operation", "activity"], "time": ["thoi gian", "gio", "ngay gio", "du kien", "eta", "etd", "time", "date", "ngay", "gio cap", "gio roi", "gio di chuyen"], "from": ["tu", "ben di", "vi tri di", "cang di", "noi di", "from", "origin", "cang roi", "cau di"], "to": ["den", "ben den", "vi tri den", "cang den", "noi den", "to", "destination", "vi tri", "cau ben", "cau cang", "berth"], "route": ["hanh trinh", "tuyen", "lo trinh", "vi tri neo dau", "route", "movement", "tu den", "dia diem"], "loa": ["dai", "chieu dai", "loa", "length"], "draft": ["mon", "mon nuoc", "draft", "draught"], "dwt": ["dwt", "trong tai"], "grt": ["grt", "gt", "dung tich"], "agent": ["dai ly", "agent", "chu tau", "hang tau"], "imo": ["imo", "so imo"], "mmsi": ["mmsi"], "note": ["ghi chu", "note", "remark", "remarks"]}, "pilot_surnames": ["nguyen", "tran", "le", "pham", "hoang", "huynh", "phan", "vu", "vo", "dang", "bui", "do", "ho", "ngo", "duong", "ly", "truong", "dinh", "mai", "trinh", "luong", "ta", "lam", "cao", "chu", "thai", "to", "doan", "tang"], "vn_ship_prefixes": ["VIET THUAN", "DONG BAC", "HAI AN", "TRUONG THANH", "HOANG ANH", "VIET HAI", "THANH DAT", "THANH CONG", "PHUONG DONG", "VINASHIP", "VOSCO", "NOSCO", "BIEN DONG", "VINALINES", "TAN CANG", "PETROLIMEX", "SAI GON", "HA LONG", "HAI PHONG", "NAM PHAT", "PHUC THUAN", "AN BINH", "BINH MINH", "QUOC BAO", "HOA BINH", "DAI DUONG", "THAI BINH", "THANG LONG", "MINH KHANG", "GIA BAO", "PHU AN", "TIN NGHIA", "SONG THAO", "VIET LONG", "TIEN PHONG", "HOANG GIA"], "country_map": {"vn": "VN", "vnm": "VN", "viet nam": "VN", "vietnam": "VN", "noi dia": "VN", "pa": "PAN", "pan": "PAN", "panama": "PAN", "lr": "LBR", "lbr": "LBR", "liberia": "LBR", "mh": "MHL", "mhl": "MHL", "marshall islands": "MHL", "marshall": "MHL", "sg": "SGP", "sgp": "SGP", "singapore": "SGP", "hk": "HKG", "hkg": "HKG", "hong kong": "HKG", "hongkong": "HKG", "cn": "CHN", "chn": "CHN", "china": "CHN", "trung quoc": "CHN", "tw": "TWN", "twn": "TWN", "taiwan": "TWN", "dai loan": "TWN", "kr": "KOR", "kor": "KOR", "korea": "KOR", "south korea": "KOR", "han quoc": "KOR", "jp": "JPN", "jpn": "JPN", "japan": "JPN", "nhat ban": "JPN", "my": "MYS", "mys": "MYS", "malaysia": "MYS", "th": "THA", "tha": "THA", "thailand": "THA", "thai lan": "THA", "id": "IDN", "idn": "IDN", "indonesia": "IDN", "ph": "PHL", "phl": "PHL", "philippines": "PHL", "mm": "MMR", "mmr": "MMR", "myanmar": "MMR", "kh": "KHM", "khm": "KHM", "cambodia": "KHM", "campuchia": "KHM", "in": "IND", "ind": "IND", "india": "IND", "an do": "IND", "cy": "CYP", "cyp": "CYP", "cyprus": "CYP", "sip": "CYP", "mt": "MLT", "mlt": "MLT", "malta": "MLT", "bs": "BHS", "bhs": "BHS", "bahamas": "BHS", "bz": "BLZ", "blz": "BLZ", "belize": "BLZ", "ag": "ATG", "atg": "ATG", "antigua": "ATG", "antigua and barbuda": "ATG", "tv": "TUV", "tuv": "TUV", "tuvalu": "TUV", "pw": "PLW", "plw": "PLW", "palau": "PLW", "vu": "VUT", "vut": "VUT", "vanuatu": "VUT", "sl": "SLE", "sle": "SLE", "sierra leone": "SLE", "mn": "MNG", "mng": "MNG", "mongolia": "MNG", "km": "COM", "com": "COM", "comoros": "COM", "kn": "KNA", "kna": "KNA", "st kitts": "KNA", "vc": "VCT", "vct": "VCT", "st vincent": "VCT", "tz": "TZA", "tza": "TZA", "tanzania": "TZA", "tg": "TGO", "tgo": "TGO", "togo": "TGO", "ru": "RUS", "rus": "RUS", "russia": "RUS", "nga": "RUS", "gr": "GRC", "grc": "GRC", "greece": "GRC", "dk": "DNK", "dnk": "DNK", "denmark": "DNK", "no": "NOR", "nor": "NOR", "norway": "NOR", "de": "DEU", "deu": "DEU", "germany": "DEU", "duc": "DEU", "fr": "FRA", "fra": "FRA", "france": "FRA", "phap": "FRA", "nl": "NLD", "nld": "NLD", "netherlands": "NLD", "ha lan": "NLD", "gb": "GBR", "gbr": "GBR", "uk": "GBR", "united kingdom": "GBR", "us": "USA", "usa": "USA", "united states": "USA", "hoa ky": "USA", "it": "ITA", "ita": "ITA", "italy": "ITA", "pt": "PRT", "prt": "PRT", "portugal": "PRT", "bd": "BGD", "bgd": "BGD", "bangladesh": "BGD", "tr": "TUR", "tur": "TUR", "turkey": "TUR", "ae": "ARE", "are": "ARE", "uae": "ARE", "au": "AUS", "aus": "AUS", "australia": "AUS", "ck": "COK", "cok": "COK", "cook islands": "COK", "bm": "BMU", "bmu": "BMU", "bermuda": "BMU", "ky": "CYM", "cym": "CYM", "cayman": "CYM", "gi": "GIB", "gib": "GIB", "gibraltar": "GIB", "im": "IMN", "imn": "IMN", "isle of man": "IMN", "md": "MDA", "mda": "MDA", "moldova": "MDA", "bb": "BRB", "brb": "BRB", "barbados": "BRB"}};
+
+  var rules = DEFAULT_RULES;
+  var appInfo = { versionName: APP_VER, versionCode: APP_CODE };
+  var pendingHttp = {};
+  var httpReqSeq = 0;
+  var latestOtaApkUrl = "";
+
+  var state = {
+    theme: "dark",
+    dayTab: "today",
+    catTab: "arrival",
+    changeFilter: "all", // all | new | changed | cancelled
+    search: "",
+    syncing: false,
+    lastError: "",
+    days: {}, // { "YYYY-MM-DD": { items: [], lastSync: "", syncEpochMs: 0, syncCount: 0 } }
+    diagnostics: null
   };
 
-  var DEFAULT_REPO = 'tranthanhduy27042002-glitch/LichTauTPHCM';
-  var state = { ships: [], updatedAt: '', cangvuCount: 0, pilotcoCount: 0 };
-  var activeType = 'all';
-  var selectedShip = null;
-  var pendingOtaUrl = '';
-  var syncTimer = null;
+  var flagBank = {}; // Persistent ship nationality bank accumulated from live Cảng vụ data
 
-  function safeGet(key) {
-    try { return window.localStorage ? localStorage.getItem(key) : null; } catch (e) { return null; }
-  }
-  function safeSet(key, val) {
-    try { if (window.localStorage) localStorage.setItem(key, val); } catch (e) {}
+  // ===========================================================================
+  // Helpers (VN Timezone GMT+7 strict)
+  // ===========================================================================
+  function pad(n){ return (n < 10 ? "0" : "") + n; }
+
+  function getVnNow(){
+    var now = new Date();
+    var utcMs = now.getTime() + now.getTimezoneOffset() * 60000;
+    return new Date(utcMs + 7 * 3600000);
   }
 
-  function initVersionInfo() {
-    var verLabel = 'v1.2.0 (3)';
-    if (window.AndroidBridge && window.AndroidBridge.getAppVersion) {
-      try {
-        var v = JSON.parse(window.AndroidBridge.getAppVersion());
-        verLabel = 'v' + v.versionName + ' (' + v.versionCode + ')';
-      } catch (e) {}
+  function isoFromDateObj(d){
+    return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+  }
+
+  function getTodayTomorrowIso(){
+    var vn = getVnNow();
+    var today = isoFromDateObj(vn);
+    var tomDate = new Date(vn.getTime() + 86400000);
+    var tomorrow = isoFromDateObj(tomDate);
+    return { today: today, tomorrow: tomorrow, hour: vn.getHours(), min: vn.getMinutes() };
+  }
+
+  function vnShort(iso){
+    if(!iso) return "--/--";
+    var p = iso.split("-");
+    return p.length === 3 ? (p[2] + "/" + p[1]) : iso;
+  }
+
+  function esc(str){
+    return String(str == null ? "" : str)
+      .replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")
+      .replace(/"/g,"&quot;").replace(/'/g,"&#39;");
+  }
+
+  function stripAccent(str){
+    return String(str || "")
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/đ/g, "d").replace(/Đ/g, "D")
+      .toLowerCase();
+  }
+
+  function cleanWs(str){
+    return String(str || "").replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
+  }
+
+  function decodeBase64Utf8(b64){
+    var bin = atob(b64);
+    var bytes = new Uint8Array(bin.length);
+    for(var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    if(typeof TextDecoder !== "undefined"){
+      return new TextDecoder("utf-8").decode(bytes);
     }
-    document.getElementById('curVersionText').textContent = verLabel;
-    document.getElementById('footerCredit').textContent = 'Lịch Tàu TP.HCM ' + verLabel + ' • Người phát triển: by ThanhDuy2k2';
-    document.getElementById('otaRepoInput').value = safeGet('ota_repo_v1') || DEFAULT_REPO;
+    var escaped = "";
+    for(var j = 0; j < bytes.length; j++){
+      escaped += "%" + ("00" + bytes[j].toString(16)).slice(-2);
+    }
+    return decodeURIComponent(escaped);
   }
 
-  function loadCache() {
-    try {
-      var saved = safeGet('lich_tau_cache_v1');
-      if (saved) {
-        state = JSON.parse(saved);
-        render();
-      }
-    } catch (e) {}
+  function showToast(msg){
+    var el = document.getElementById("toast");
+    if(!el) return;
+    el.textContent = msg;
+    el.classList.add("show");
+    clearTimeout(el._t);
+    el._t = setTimeout(function(){ el.classList.remove("show"); }, 2800);
   }
 
-  function triggerSync() {
-    var btn = document.getElementById('syncBtn');
-    btn.classList.add('loading');
-    btn.textContent = 'Đang tải...';
-    document.getElementById('statusText').textContent = 'Đang kết nối trực tiếp máy chủ...';
-    if (syncTimer) clearTimeout(syncTimer);
-    syncTimer = setTimeout(function() {
-      btn.classList.remove('loading');
-      btn.textContent = '↻ Đồng bộ';
-      document.getElementById('statusText').textContent = 'Hết thời gian chờ kết nối';
-    }, 35000);
+  function getBridge(){
+    return window.AndroidBridge || window.Android || null;
+  }
 
-    if (window.AndroidBridge && window.AndroidBridge.syncShips) {
-      window.AndroidBridge.syncShips();
+  function copyToClipboard(text, okMsg){
+    var b = getBridge();
+    if(b && typeof b.copyText === "function"){
+      try { b.copyText(text); showToast(okMsg || "✓ Đã sao chép"); return; } catch(e){}
+    }
+    if(navigator.clipboard && navigator.clipboard.writeText){
+      navigator.clipboard.writeText(text).then(function(){
+        showToast(okMsg || "✓ Đã sao chép");
+      }).catch(function(){ fallbackCopy(text, okMsg); });
     } else {
-      clearTimeout(syncTimer);
-      onNativeSyncResult(JSON.stringify({
-        updatedAt: '--',
-        cangvuCount: 0,
-        pilotcoCount: 0,
-        ships: [],
-        errors: ['Không tìm thấy cầu nối AndroidBridge.']
+      fallbackCopy(text, okMsg);
+    }
+  }
+
+  function fallbackCopy(text, okMsg){
+    try {
+      var ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+      showToast(okMsg || "✓ Đã sao chép");
+    } catch(e){
+      showToast("Không sao chép được trên trình duyệt này");
+    }
+  }
+
+  function openExternalUrl(url){
+    var b = getBridge();
+    if(b && typeof b.openExternal === "function"){
+      try { b.openExternal(url); return; } catch(e){}
+    }
+    window.open(url, "_blank");
+  }
+
+  // ===========================================================================
+  // Storage (Strictly purges yesterday < todayIso)
+  // ===========================================================================
+  function saveState(){
+    var dates = getTodayTomorrowIso();
+    var prunedDays = {};
+    Object.keys(state.days || {}).forEach(function(k){
+      if(k === dates.today || k === dates.tomorrow){
+        prunedDays[k] = state.days[k];
+      }
+    });
+    state.days = prunedDays;
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({
+        theme: state.theme,
+        dayTab: state.dayTab,
+        catTab: state.catTab,
+        days: state.days,
+        diagnostics: state.diagnostics
       }));
-    }
+    } catch(e){}
   }
 
-  window.onNativeSyncResult = function(jsonStr) {
-    if (syncTimer) clearTimeout(syncTimer);
-    var btn = document.getElementById('syncBtn');
-    btn.classList.remove('loading');
-    btn.textContent = '↻ Đồng bộ';
+  function loadState(){
     try {
-      var data = JSON.parse(jsonStr);
-      var errBox = document.getElementById('errorBox');
-      if (data.errors && data.errors.length > 0) {
-        errBox.style.display = 'block';
-        errBox.innerHTML = '<b>Lưu ý:</b> ' + escapeHtml(data.errors.join(' | ')) +
-          '<div class="quick-links">' +
-          '<button type="button" onclick="openSourceUrl(\'https://www.pilotcosouth.vn/ke-hoach-dieu-dong-tau\')">Mở Hoa tiêu</button>' +
-          '<button type="button" onclick="openSourceUrl(\'https://cangvuhanghaitphcm.gov.vn/index.aspx?page=shipschedule&cat=3107\')">Mở Cảng vụ</button>' +
-          '</div>';
-      } else {
-        errBox.style.display = 'none';
+      var raw = localStorage.getItem(STORAGE_KEY);
+      if(raw){
+        var obj = JSON.parse(raw);
+        if(obj && typeof obj === "object"){
+          if(obj.theme === "light" || obj.theme === "dark") state.theme = obj.theme;
+          if(obj.dayTab === "today" || obj.dayTab === "tomorrow") state.dayTab = obj.dayTab;
+          if(obj.catTab === "arrival" || obj.catTab === "departure" || obj.catTab === "shifting") state.catTab = obj.catTab;
+          if(obj.days && typeof obj.days === "object") state.days = obj.days;
+          if(obj.diagnostics) state.diagnostics = obj.diagnostics;
+        }
       }
-      if (data.ships && data.ships.length > 0) {
-        state = data;
-        safeSet('lich_tau_cache_v1', JSON.stringify(state));
-        document.getElementById('statusText').textContent = 'Đồng bộ trực tiếp thành công';
-      } else {
-        state.updatedAt = data.updatedAt || state.updatedAt;
-        document.getElementById('statusText').textContent = 'Chưa tải được dữ liệu mới';
+    } catch(e){}
+
+    // Purge any stale dates < today
+    var dates = getTodayTomorrowIso();
+    Object.keys(state.days).forEach(function(k){
+      if(k !== dates.today && k !== dates.tomorrow) delete state.days[k];
+    });
+
+    try {
+      var rawFb = localStorage.getItem(FLAG_BANK_KEY);
+      if(rawFb){
+        var fb = JSON.parse(rawFb);
+        if(fb && typeof fb === "object") flagBank = fb;
       }
-      render();
-    } catch (e) {
-      document.getElementById('statusText').textContent = 'Lỗi xử lý dữ liệu: ' + e.message;
+    } catch(e){}
+
+    try {
+      var rawR = localStorage.getItem(RULES_CACHE_KEY);
+      if(rawR){
+        var r = JSON.parse(rawR);
+        if(r && r.category_keywords && r.external_locations) rules = r;
+      }
+    } catch(e){}
+  }
+
+  function saveFlagBank(){
+    try { localStorage.setItem(FLAG_BANK_KEY, JSON.stringify(flagBank)); } catch(e){}
+  }
+
+  // ===========================================================================
+  // Upgraded Ship Name, Nationality & 3-Category Classification Engine
+  // ===========================================================================
+  function normalizeShipName(raw){
+    var s = cleanWs(raw);
+    s = s.replace(/^\d{1,3}[\.\)\-]\s+/, "");
+    s = s.replace(/^(?:t[àa]u\s*[:\-–]?|m\/?v\s+|m\/?t\s+|s\/?s\s+)\s*/i, "");
+    s = s.replace(/\s*\([^)]*(?:imo|mmsi|flag|call\s*sign|quoc\s*tich)[^)]*\)\s*/ig, " ");
+    s = s.replace(/\b(?:imo|mmsi)\s*[:#\-]?\s*\d{7,9}\b/ig, " ");
+    return cleanWs(s);
+  }
+
+  function shipKeyOf(name){
+    return stripAccent(normalizeShipName(name))
+      .replace(/[^a-z0-9\-\s]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .toUpperCase();
+  }
+
+  function isLikelyPilotOrJunk(rawName){
+    var cleaned = normalizeShipName(rawName);
+    if(!cleaned || cleaned.length < 2 || cleaned.length > 68) return true;
+    var norm = stripAccent(cleaned);
+    if(/^[\d\-\/\s.:]+$/.test(norm)) return true;
+
+    var exactJunk = {
+      "ten tau":1, "tau":1, "vessel":1, "ship":1, "vessel name":1, "ship name":1,
+      "stt":1, "tong cong":1, "tong":1, "total":1, "ghi chu":1, "hoa tieu":1,
+      "cap cang":1, "roi cang":1, "doi cang":1, "tau vao":1, "tau roi":1, "di chuyen":1,
+      "khong co du lieu":1, "chua co du lieu":1, "khong co":1
+    };
+    if(exactJunk[norm]) return true;
+    if(/^(?:tong cong|danh sach|ke hoach|lich tau|ngay\s+\d|i+\.\s*tau|muc\s+\d)/.test(norm)) return true;
+
+    // Only reject obvious Vietnamese person name (3-4 accented words starting with common surname AND NO digits/hyphens/ship prefixes)
+    var hasVietnameseAccent = /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i.test(cleaned);
+    if(hasVietnameseAccent && !/\d/.test(cleaned)){
+      var words = norm.split(/\s+/).filter(Boolean);
+      var keyUp = shipKeyOf(cleaned);
+      var vnPrefixes = rules.vn_ship_prefixes || [];
+      var isKnownShip = false;
+      for(var i = 0; i < vnPrefixes.length; i++){
+        if(keyUp === vnPrefixes[i] || keyUp.indexOf(vnPrefixes[i] + " ") === 0) { isKnownShip = true; break; }
+      }
+      if(!isKnownShip && words.length >= 3 && words.length <= 4){
+        var surnames = rules.pilot_surnames || [];
+        if(surnames.indexOf(words[0]) !== -1){
+          // Real Vietnamese ship names with surnames almost always have numbers (e.g. "HOANG ANH 68") or ship words ("TAU", "BIEN", "HAI", "PHAT", "THANH")
+          if(!/\b(?:hai|bien|song|cang|thuan|phat|thanh|long|duong|viet|nam|bac|dong|tay|star|sun|ocean|pacific|express|trans|ship|cargo)\b/.test(norm)){
+            return true;
+          }
+        }
+      }
     }
-  };
-
-  function openSettings() {
-    document.getElementById('settingsModal').classList.add('open');
+    return false;
   }
 
-  function closeModal(id) {
-    document.getElementById(id).classList.remove('open');
+  function classifyFlag(rawFlag, rawMmsi){
+    var mmsi = String(rawMmsi || "").replace(/\D/g, "");
+    var norm = cleanWs(stripAccent(rawFlag || "").replace(/[^a-z0-9\s]/g, " "));
+    var cmap = rules.country_map || {};
+
+    if(norm){
+      if(cmap[norm]){
+        var code = cmap[norm];
+        return { flag: code === "VN" ? "vn" : "foreign", country: code };
+      }
+      if(norm.indexOf("viet nam") !== -1 || norm.indexOf("vietnam") !== -1 || /\bvnm?\b/.test(norm)){
+        return { flag: "vn", country: "VN" };
+      }
+      var keys = Object.keys(cmap);
+      for(var i = 0; i < keys.length; i++){
+        var k = keys[i];
+        if(k.length >= 4 && norm.indexOf(k) !== -1){
+          var c2 = cmap[k];
+          return { flag: c2 === "VN" ? "vn" : "foreign", country: c2 };
+        }
+      }
+      if(/^[a-z]{2,3}$/.test(norm) && !/^(?:na|no|co|tau|stt|mt|m3|kg)$/.test(norm)){
+        var c3 = cmap[norm] || norm.toUpperCase();
+        return { flag: c3 === "VN" ? "vn" : "foreign", country: c3 };
+      }
+      if(norm.length >= 4 && !/\d/.test(norm)){
+        return { flag: "foreign", country: norm.toUpperCase().slice(0, 12) };
+      }
+    }
+    if(mmsi.length === 9){
+      if(mmsi.slice(0, 3) === "574") return { flag: "vn", country: "VN" };
+      return { flag: "foreign", country: "MMSI:" + mmsi.slice(0, 3) };
+    }
+    return { flag: "unknown", country: "" };
   }
 
-  function openSourceUrl(url) {
-    if (window.AndroidBridge && window.AndroidBridge.openUrl) {
-      window.AndroidBridge.openUrl(url);
+  function matchAnyKeyword(normText, list){
+    if(!normText || !Array.isArray(list)) return false;
+    for(var i = 0; i < list.length; i++){
+      var kw = list[i];
+      if(!kw) continue;
+      if(kw.length <= 4 && /^[a-z0-9.\-]+$/.test(kw)){
+        var escKw = kw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        if(new RegExp("(^|[^a-z0-9])" + escKw + "([^a-z0-9]|$)").test(normText)) return true;
+      } else {
+        if(normText.indexOf(kw) !== -1) return true;
+      }
+    }
+    return false;
+  }
+
+  function detectCategoryFromText(text){
+    var norm = cleanWs(stripAccent(text || ""));
+    if(!norm) return "";
+    var ck = rules.category_keywords || {};
+    if(matchAnyKeyword(norm, ck.shifting)) return "shifting";
+    if(matchAnyKeyword(norm, ck.arrival)) return "arrival";
+    if(matchAnyKeyword(norm, ck.departure)) return "departure";
+    return "";
+  }
+
+  function splitRouteFromTo(routeStr){
+    var s = cleanWs(routeStr);
+    if(!s) return { from: "", to: "" };
+    var parts = s.split(/\s*(?:->|-->|=>|→|➔|➜|\bđến\b|\bden\b|\btới\b|\btoi\b)\s*/i);
+    if(parts.length >= 2){
+      return { from: cleanWs(parts[0]), to: cleanWs(parts.slice(1).join(" → ")) };
+    }
+    var dashParts = s.split(/\s+[-–]\s+/);
+    if(dashParts.length === 2){
+      return { from: cleanWs(dashParts[0]), to: cleanWs(dashParts[1]) };
+    }
+    return { from: "", to: s };
+  }
+
+  function classifyLocationSide(loc){
+    var norm = cleanWs(stripAccent(loc || ""));
+    if(!norm || norm === "-" || norm === "--" || norm === "n/a") return "empty";
+    // Check internal HCMC first for exact berth codes (e.g., "cang cat lai", "k12", "phao sr3", "thieng lieng")
+    // EXCEPT external sea/Vũng Tàu/Cái Mép/Phao số 0 which must win as external!
+    var isExt = matchAnyKeyword(norm, rules.external_locations);
+    var isInt = matchAnyKeyword(norm, rules.internal_locations);
+    // Special guard: "phao so 0" / "phao 0" / "vung tau" / "tram hoa tieu" are EXTERNAL even though they contain "phao"
+    if(/\b(?:phao\s*(?:so\s*)?0|vung\s*tau|tram\s*hoa\s*tieu|di\s*bien|ra\s*bien|tu\s*bien|ngoai\s*bien|ganh\s*rai)\b/.test(norm)){
+      return "external";
+    }
+    if(isInt && !isExt) return "internal";
+    if(isExt && !isInt) return "external";
+    if(isExt && isInt){
+      // e.g. "Cảng Cái Mép" has "cang" (not in internal) + "cai mep" (external) -> external
+      // e.g. "Cảng Phú Mỹ BRVT" -> external, whereas "Cầu Phú Mỹ" / "Phao Phú Mỹ" -> internal
+      if(/\b(?:cau\s*phu\s*my|phao\s*phu\s*my|vict)\b/.test(norm)) return "internal";
+      return "external";
+    }
+    return "other";
+  }
+
+  /* STRICT 4-TIER CATEGORY CLASSIFIER — NEVER dumps Arrivals into Shifting! */
+  function classifyShipCategory(statusTxt, sectionCat, fromLoc, toLoc, routeTxt){
+    // 1. Explicit status / action column
+    var byStatus = detectCategoryFromText(statusTxt);
+    if(byStatus) return byStatus;
+
+    // 2. Explicit table / section heading
+    if(sectionCat === "arrival" || sectionCat === "departure" || sectionCat === "shifting"){
+      return sectionCat;
+    }
+
+    // 3. Smart Route (From -> To) analysis
+    var fLoc = cleanWs(fromLoc);
+    var tLoc = cleanWs(toLoc);
+    if(!fLoc && !tLoc && routeTxt){
+      var sp = splitRouteFromTo(routeTxt);
+      fLoc = sp.from;
+      tLoc = sp.to;
+    }
+
+    var fType = classifyLocationSide(fLoc);
+    var tType = classifyLocationSide(tLoc);
+
+    if(fType === "external" && (tType === "internal" || tType === "other" || tType === "empty")){
+      return "arrival";
+    }
+    if((fType === "internal" || fType === "other" || fType === "empty") && tType === "external"){
+      return "departure";
+    }
+    if(fType === "internal" && tType === "internal"){
+      // Same berth repeated with no movement wording? Still shifting if different berths
+      return "shifting";
+    }
+    if(fType === "empty" && (tType === "internal" || tType === "other")){
+      return "arrival";
+    }
+    if((fType === "internal" || fType === "other") && tType === "empty"){
+      return "departure";
+    }
+
+    // If from is "other" (likely a foreign/provincial port name not yet in external list) and to is internal HCMC -> ARRIVAL!
+    if(fType === "other" && tType === "internal"){
+      return "arrival";
+    }
+    // If from is internal HCMC and to is "other" (likely foreign/provincial port name) -> DEPARTURE!
+    if(fType === "internal" && tType === "other"){
+      return "departure";
+    }
+
+    // 4. Keyword scan inside combined route text
+    var byRoute = detectCategoryFromText((fLoc + " " + tLoc + " " + routeTxt));
+    if(byRoute) return byRoute;
+
+    return "arrival";
+  }
+
+  // ===========================================================================
+  // Matrix HTML Table Expander (Handles rowspan + colspan + nested text/flags)
+  // ===========================================================================
+  function extractCellInfo(td){
+    var txt = cleanWs(td.textContent || "");
+    var flagHint = txt;
+    if(!flagHint || flagHint.length <= 1){
+      var imgs = td.querySelectorAll("img");
+      for(var i = 0; i < imgs.length; i++){
+        var alt = cleanWs(imgs[i].getAttribute("alt") || imgs[i].getAttribute("title") || "");
+        if(alt){ flagHint = alt; break; }
+        var src = (imgs[i].getAttribute("src") || "").split("?")[0].split("/").pop() || "";
+        var stem = src.replace(/\.(?:png|jpe?g|gif|svg|webp)$/i, "").replace(/^(?:flag[_\-]?|icon[_\-]?)/i, "");
+        if(stem.length >= 2 && stem.length <= 12){ flagHint = stem; break; }
+      }
+    }
+    return { text: txt, flagHint: flagHint };
+  }
+
+  function expandTableToMatrix(table){
+    var trList = Array.prototype.slice.call(table.querySelectorAll("tr")).filter(function(tr){
+      return tr.closest("table") === table;
+    });
+    var rows = [];
+    var spans = {};
+    for(var r = 0; r < trList.length; r++){
+      var cells = Array.prototype.slice.call(trList[r].children).filter(function(el){
+        var tag = el.tagName ? el.tagName.toUpperCase() : "";
+        return tag === "TD" || tag === "TH";
+      });
+      if(!cells.length) continue;
+      var row = [];
+      var c = 0;
+      for(var i = 0; i < cells.length; i++){
+        while(spans[r + "," + c]){
+          row.push(spans[r + "," + c]);
+          delete spans[r + "," + c];
+          c++;
+        }
+        var info = extractCellInfo(cells[i]);
+        var cs = Math.max(1, Math.min(25, parseInt(cells[i].getAttribute("colspan"), 10) || 1));
+        var rs = Math.max(1, Math.min(25, parseInt(cells[i].getAttribute("rowspan"), 10) || 1));
+        for(var dc = 0; dc < cs; dc++){
+          row.push(info);
+          for(var dr = 1; dr < rs; dr++){
+            spans[(r + dr) + "," + (c + dc)] = info;
+          }
+        }
+        c += cs;
+      }
+      while(spans[r + "," + c]){
+        row.push(spans[r + "," + c]);
+        delete spans[r + "," + c];
+        c++;
+      }
+      rows.push({ cells: row, rawCellCount: cells.length });
+    }
+    return rows;
+  }
+
+  function scoreHeaderRow(rowCells, rawCellCount){
+    var aliases = rules.header_aliases || {};
+    var cols = {
+      name: -1, flag: -1, category: -1, time: -1, date: -1,
+      from: -1, to: -1, route: -1, loa: -1, draft: -1,
+      dwt: -1, grt: -1, agent: -1, imo: -1, mmsi: -1, note: -1
+    };
+    var score = 0;
+
+    for(var i = 0; i < rowCells.length; i++){
+      var raw = rowCells[i].text;
+      var h = cleanWs(stripAccent(raw).replace(/[^a-z0-9\s/]/g, " "));
+      if(!h || h.length > 42) continue;
+
+      if(cols.name === -1 && matchAnyKeyword(h, aliases.name) && !/\b(?:loai|cang|ben|hoa tieu|dai ly|hang|chu|vi tri|hanh trinh|thong tin|lich tau|ke hoach)\b/.test(h)){
+        cols.name = i;
+        score += (h === "ten tau" || h === "vessel name" || h === "ship name") ? 12 : 8;
+        continue;
+      }
+      if(cols.flag === -1 && matchAnyKeyword(h, aliases.flag)){
+        cols.flag = i; score += 6; continue;
+      }
+      if(cols.category === -1 && matchAnyKeyword(h, aliases.category)){
+        cols.category = i; score += 6; continue;
+      }
+      if(cols.from === -1 && matchAnyKeyword(h, aliases.from)){
+        cols.from = i; score += 6; continue;
+      }
+      if(cols.to === -1 && matchAnyKeyword(h, aliases.to) && !/\b(?:tu\s*den|hanh trinh)\b/.test(h)){
+        cols.to = i; score += 6; continue;
+      }
+      if(cols.route === -1 && matchAnyKeyword(h, aliases.route)){
+        cols.route = i; score += 5; continue;
+      }
+      if(cols.time === -1 && matchAnyKeyword(h, aliases.time)){
+        cols.time = i; score += 6; continue;
+      }
+      if(cols.date === -1 && /\b(?:ngay|date)\b/.test(h) && cols.time !== i){
+        cols.date = i; score += 4; continue;
+      }
+      if(cols.loa === -1 && matchAnyKeyword(h, aliases.loa)){ cols.loa = i; score += 2; continue; }
+      if(cols.draft === -1 && matchAnyKeyword(h, aliases.draft)){ cols.draft = i; score += 2; continue; }
+      if(cols.dwt === -1 && matchAnyKeyword(h, aliases.dwt)){ cols.dwt = i; score += 2; continue; }
+      if(cols.grt === -1 && matchAnyKeyword(h, aliases.grt)){ cols.grt = i; score += 2; continue; }
+      if(cols.agent === -1 && matchAnyKeyword(h, aliases.agent)){ cols.agent = i; score += 2; continue; }
+      if(cols.imo === -1 && matchAnyKeyword(h, aliases.imo)){ cols.imo = i; score += 2; continue; }
+      if(cols.mmsi === -1 && matchAnyKeyword(h, aliases.mmsi)){ cols.mmsi = i; score += 2; continue; }
+      if(cols.note === -1 && matchAnyKeyword(h, aliases.note)){ cols.note = i; score += 1; continue; }
+    }
+
+    if(cols.name === -1) return null;
+    if(cols.time === -1 && cols.from === -1 && cols.to === -1 && cols.route === -1 && cols.category === -1) return null;
+    if(rawCellCount < rowCells.length) score -= 2;
+    return { score: score, cols: cols };
+  }
+
+  function extractDateAndTime(text, fallbackDateIso){
+    var s = cleanWs(text);
+    var dateIso = "";
+    var timeStr = "";
+
+    // Date dd/MM/yyyy or dd-MM-yyyy or yyyy-MM-dd
+    var mYmd = s.match(/\b(20\d{2})[\/.-](\d{1,2})[\/.-](\d{1,2})\b/);
+    if(mYmd){
+      dateIso = mYmd[1] + "-" + pad(parseInt(mYmd[2], 10)) + "-" + pad(parseInt(mYmd[3], 10));
     } else {
-      window.open(url, '_blank');
+      var mDmy = s.match(/\b(\d{1,2})[\/.-](\d{1,2})(?:[\/.-](20\d{2}|\d{2}))?\b/);
+      if(mDmy){
+        var dd = parseInt(mDmy[1], 10), mm = parseInt(mDmy[2], 10);
+        if(dd >= 1 && dd <= 31 && mm >= 1 && mm <= 12){
+          var yr = mDmy[3]
+            ? (mDmy[3].length === 2 ? 2000 + parseInt(mDmy[3], 10) : parseInt(mDmy[3], 10))
+            : parseInt((fallbackDateIso || getTodayTomorrowIso().today).slice(0, 4), 10);
+          dateIso = yr + "-" + pad(mm) + "-" + pad(dd);
+        }
+      }
     }
+
+    // Time HH:mm or HHhmm
+    var mTime = s.match(/\b([01]?\d|2[0-3])[:h]([0-5]\d)\b/i);
+    if(mTime){
+      timeStr = pad(parseInt(mTime[1], 10)) + ":" + mTime[2];
+    }
+
+    return { dateIso: dateIso, time: timeStr };
   }
 
-  function checkOta(silent) {
-    var repo = (document.getElementById('otaRepoInput').value || DEFAULT_REPO).trim();
-    safeSet('ota_repo_v1', repo);
-    if (!silent) {
-      document.getElementById('otaStatusMsg').textContent = 'Đang kiểm tra phiên bản mới từ GitHub...';
-      document.getElementById('btnInstallOta').style.display = 'none';
-      document.getElementById('otaProgressWrap').style.display = 'none';
+  function findSectionContextBeforeTable(table){
+    var cap = table.querySelector("caption");
+    if(cap){
+      var cCat = detectCategoryFromText(cap.textContent || "");
+      if(cCat) return { cat: cCat, dateIso: extractDateAndTime(cap.textContent || "", "").dateIso };
     }
-    if (window.AndroidBridge && window.AndroidBridge.checkOtaUpdate) {
-      window.AndroidBridge.checkOtaUpdate(repo);
+    var cur = table.previousElementSibling;
+    var steps = 0;
+    while(cur && steps < 4){
+      var txt = cleanWs(cur.textContent || "");
+      if(txt && txt.length <= 160){
+        var cat = detectCategoryFromText(txt);
+        var dt = extractDateAndTime(txt, "").dateIso;
+        if(cat || dt) return { cat: cat, dateIso: dt };
+      }
+      cur = cur.previousElementSibling;
+      steps++;
     }
+    var parent = table.parentElement;
+    if(parent){
+      var hdr = parent.querySelector("h1,h2,h3,h4,h5,.panel-title,.card-title,.box-title,.title");
+      if(hdr && !table.contains(hdr)){
+        var pTxt = cleanWs(hdr.textContent || "");
+        return {
+          cat: detectCategoryFromText(pTxt),
+          dateIso: extractDateAndTime(pTxt, "").dateIso
+        };
+      }
+    }
+    return { cat: "", dateIso: "" };
   }
 
-  window.onOtaCheckResult = function(jsonStr) {
-    try {
-      var res = JSON.parse(jsonStr);
-      if (!res.ok) {
-        document.getElementById('otaStatusMsg').innerHTML = '<span style="color:#f59e0b">⚠️ ' + escapeHtml(res.error) + '</span>';
+  function detectPageBannerDate(doc, defaultDateIso){
+    // Check date input values first (most authoritative after ASP.NET POST!)
+    var inputs = doc.querySelectorAll("input[type=text],input[type=date]");
+    for(var i = 0; i < inputs.length; i++){
+      var nm = ((inputs[i].getAttribute("name") || "") + " " + (inputs[i].getAttribute("id") || "")).toLowerCase();
+      var val = cleanWs(inputs[i].getAttribute("value") || "");
+      if(val && (/ngay|date|tungay|denngay|cal/.test(nm) || /^\d{1,2}[\/.-]\d{1,2}[\/.-]\d{4}$/.test(val))){
+        var dt = extractDateAndTime(val, defaultDateIso).dateIso;
+        if(dt) return dt;
+      }
+    }
+    // Check headings
+    var hs = doc.querySelectorAll("h1,h2,h3,h4,.title,.header-title");
+    for(var j = 0; j < hs.length; j++){
+      var dt2 = extractDateAndTime(hs[j].textContent || "", defaultDateIso).dateIso;
+      if(dt2) return dt2;
+    }
+    return defaultDateIso;
+  }
+
+  function parseHtmlPages(pages, defaultDateIso, todayIso, tomorrowIso){
+    var parsed = [];
+    var stats = { pages: pages.length, tablesTotal: 0, tablesMatched: 0, rawRows: 0, droppedJunk: 0, droppedOtherDate: 0 };
+    var parser = new DOMParser();
+
+    for(var pIdx = 0; pIdx < pages.length; pIdx++){
+      var pageObj = pages[pIdx];
+      var html = (pageObj && pageObj.html) || "";
+      if(!html) continue;
+
+      var doc = parser.parseFromString(html, "text/html");
+      var pageDate = detectPageBannerDate(doc, defaultDateIso);
+      var tables = doc.querySelectorAll("table");
+      stats.tablesTotal += tables.length;
+
+      for(var tIdx = 0; tIdx < tables.length; tIdx++){
+        var table = tables[tIdx];
+        var matrix = expandTableToMatrix(table);
+        if(matrix.length < 2) continue;
+
+        var bestHdr = null;
+        var hdrRowIdx = -1;
+        for(var r = 0; r < Math.min(5, matrix.length); r++){
+          var cand = scoreHeaderRow(matrix[r].cells, matrix[r].rawCellCount);
+          if(cand && (!bestHdr || cand.score > bestHdr.score)){
+            bestHdr = cand;
+            hdrRowIdx = r;
+          }
+        }
+        if(!bestHdr) continue;
+
+        stats.tablesMatched++;
+        var cols = bestHdr.cols;
+        var ctx = findSectionContextBeforeTable(table);
+        var activeSectionCat = ctx.cat || "";
+        var activeDate = ctx.dateIso || pageDate || defaultDateIso;
+
+        for(var rIdx = hdrRowIdx + 1; rIdx < matrix.length; rIdx++){
+          var row = matrix[rIdx].cells;
+          var rawCount = matrix[rIdx].rawCellCount;
+
+          // Detect inside-table section divider row (e.g. <td colspan="10">I. TÀU VÀO CẢNG (CẬP CẢNG)</td>)
+          if(rawCount <= 2 && row.length >= 3){
+            var bannerTxt = row[0].text;
+            var secCat = detectCategoryFromText(bannerTxt);
+            var secDt = extractDateAndTime(bannerTxt, activeDate).dateIso;
+            if(secCat) activeSectionCat = secCat;
+            if(secDt) activeDate = secDt;
+            if(secCat || secDt) continue;
+          }
+
+          if(cols.name >= row.length) continue;
+          var rawName = row[cols.name].text;
+          if(isLikelyPilotOrJunk(rawName)){
+            stats.droppedJunk++;
+            continue;
+          }
+
+          var name = normalizeShipName(rawName);
+          var key = shipKeyOf(name);
+          if(!key || key.length < 2){
+            stats.droppedJunk++;
+            continue;
+          }
+
+          var rawFlag = cols.flag >= 0 && cols.flag < row.length ? (row[cols.flag].flagHint || row[cols.flag].text) : "";
+          var rawImo = cols.imo >= 0 && cols.imo < row.length ? row[cols.imo].text : "";
+          var rawMmsi = cols.mmsi >= 0 && cols.mmsi < row.length ? row[cols.mmsi].text : "";
+          var mImoInline = rawName.match(/\bimo\s*[:#\-]?\s*(\d{7})\b/i);
+          var imo = (rawImo.replace(/\D/g, "").length === 7) ? rawImo.replace(/\D/g, "") : (mImoInline ? mImoInline[1] : "");
+          var mmsi = rawMmsi.replace(/\D/g, "").length === 9 ? rawMmsi.replace(/\D/g, "") : "";
+          var flagInfo = classifyFlag(rawFlag, mmsi);
+
+          var statusTxt = cols.category >= 0 && cols.category < row.length ? row[cols.category].text : "";
+          var fromTxt = cols.from >= 0 && cols.from < row.length ? row[cols.from].text : "";
+          var toTxt = cols.to >= 0 && cols.to < row.length ? row[cols.to].text : "";
+          var routeTxt = cols.route >= 0 && cols.route < row.length ? row[cols.route].text : "";
+
+          if(!fromTxt && !toTxt && routeTxt){
+            var sp = splitRouteFromTo(routeTxt);
+            fromTxt = sp.from;
+            toTxt = sp.to;
+          }
+          var displayRoute = (fromTxt && toTxt)
+            ? (fromTxt + " → " + toTxt)
+            : (routeTxt || toTxt || fromTxt || "");
+
+          var timeCellTxt = cols.time >= 0 && cols.time < row.length ? row[cols.time].text : "";
+          var dateCellTxt = cols.date >= 0 && cols.date < row.length ? row[cols.date].text : "";
+          var dt1 = extractDateAndTime(dateCellTxt + " " + timeCellTxt, activeDate);
+          var rowDate = dt1.dateIso || activeDate || defaultDateIso;
+          var rowTime = dt1.time;
+
+          // Fallback: scan other cells for HH:mm if time column didn't have it
+          if(!rowTime){
+            for(var ci = 0; ci < row.length; ci++){
+              if(ci === cols.name || ci === cols.loa || ci === cols.draft || ci === cols.dwt || ci === cols.grt) continue;
+              var dtAny = extractDateAndTime(row[ci].text, rowDate);
+              if(dtAny.time){ rowTime = dtAny.time; if(!dt1.dateIso && dtAny.dateIso) rowDate = dtAny.dateIso; break; }
+            }
+          }
+
+          // Strict today / tomorrow filter — zero yesterday leak!
+          if(rowDate !== todayIso && rowDate !== tomorrowIso){
+            stats.droppedOtherDate++;
+            continue;
+          }
+
+          var category = classifyShipCategory(statusTxt, activeSectionCat, fromTxt, toTxt, routeTxt);
+
+          var loa = cols.loa >= 0 && cols.loa < row.length ? cleanWs(row[cols.loa].text) : "";
+          var draft = cols.draft >= 0 && cols.draft < row.length ? cleanWs(row[cols.draft].text) : "";
+          var dwt = cols.dwt >= 0 && cols.dwt < row.length ? cleanWs(row[cols.dwt].text) : "";
+          var grt = cols.grt >= 0 && cols.grt < row.length ? cleanWs(row[cols.grt].text) : "";
+          var agent = cols.agent >= 0 && cols.agent < row.length ? cleanWs(row[cols.agent].text) : "";
+          var note = cols.note >= 0 && cols.note < row.length ? cleanWs(row[cols.note].text) : "";
+
+          stats.rawRows++;
+          parsed.push({
+            key: key,
+            name: name,
+            flag: flagInfo.flag,
+            country: flagInfo.country,
+            imo: imo,
+            mmsi: mmsi,
+            category: category,
+            dateIso: rowDate,
+            time: rowTime || "--:--",
+            from: fromTxt,
+            to: toTxt,
+            route: displayRoute,
+            loa: loa,
+            draft: draft,
+            dwt: dwt,
+            grt: grt,
+            agent: agent,
+            note: note
+          });
+        }
+      }
+    }
+
+    return { items: parsed, stats: stats };
+  }
+
+  /* Smart deduplication: NEVER drops a ship that has both Arrival & Shifting, or multiple distinct moves! */
+  function dedupeDayItems(items){
+    var map = {};
+    var out = [];
+    for(var i = 0; i < items.length; i++){
+      var it = items[i];
+      var routeKey = stripAccent(it.route || "").replace(/[^a-z0-9]/g, "");
+      var timeKey = (it.time && it.time !== "--:--") ? it.time : "";
+      // Primary key: category + ship + route + time (or category + ship + route when time missing)
+      var exactKey = it.category + "|" + it.key + "|" + routeKey + "|" + timeKey;
+      var looseKey = it.category + "|" + it.key + "|" + routeKey;
+
+      var targetKey = map[exactKey] !== undefined ? exactKey : (map[looseKey] !== undefined && !timeKey ? looseKey : "");
+      if(targetKey){
+        var prev = out[map[targetKey]];
+        // Merge richer fields (flag, specs, time)
+        if((prev.time === "--:--" || !prev.time) && it.time && it.time !== "--:--") prev.time = it.time;
+        if(prev.flag === "unknown" && it.flag !== "unknown"){ prev.flag = it.flag; prev.country = it.country; }
+        if(!prev.imo && it.imo) prev.imo = it.imo;
+        if(!prev.loa && it.loa) prev.loa = it.loa;
+        if(!prev.draft && it.draft) prev.draft = it.draft;
+        if(!prev.dwt && it.dwt) prev.dwt = it.dwt;
+        if(!prev.grt && it.grt) prev.grt = it.grt;
+        if(!prev.agent && it.agent) prev.agent = it.agent;
+        if(!prev.note && it.note) prev.note = it.note;
+        if((it.route || "").length > (prev.route || "").length){ prev.route = it.route; prev.from = it.from; prev.to = it.to; }
+      } else {
+        var idx = out.length;
+        out.push(Object.assign({}, it));
+        map[exactKey] = idx;
+        if(routeKey && map[looseKey] === undefined) map[looseKey] = idx;
+      }
+    }
+    return out;
+  }
+
+  /* =========================================================================
+     Live Snapshot Merge (100% Fixes Tomorrow Re-Sync + Change/Cancel Tracking!)
+     ========================================================================= */
+  function mergeDaySnapshot(dateIso, freshRaw, syncedAt, syncedEpochMs){
+    var fresh = dedupeDayItems(freshRaw);
+    var prevDay = state.days[dateIso];
+    var prevItems = (prevDay && Array.isArray(prevDay.items)) ? prevDay.items : [];
+    var hadPrevData = prevItems.length > 0;
+
+    // Update persistent ship flag bank from fresh live Cảng vụ data
+    var flagChanged = false;
+    fresh.forEach(function(it){
+      if(it.flag === "vn" || it.flag === "foreign"){
+        var oldFb = flagBank[it.key];
+        if(!oldFb || oldFb.flag !== it.flag || (!oldFb.country && it.country)){
+          flagBank[it.key] = { flag: it.flag, country: it.country || (it.flag === "vn" ? "VN" : ""), imo: it.imo || "" };
+          flagChanged = true;
+        }
+      } else if(flagBank[it.key]){
+        it.flag = flagBank[it.key].flag;
+        it.country = flagBank[it.key].country || "";
+      }
+    });
+    if(flagChanged) saveFlagBank();
+
+    // If fresh is empty: only overwrite if we had NO previous data (avoid wiping on transient glitch)
+    if(!fresh.length){
+      if(!prevDay){
+        state.days[dateIso] = { items: [], lastSync: syncedAt, syncEpochMs: syncedEpochMs, syncCount: 1, newCount: 0 };
+      } else {
+        prevDay.lastSync = syncedAt;
+        prevDay.syncEpochMs = syncedEpochMs;
+        prevDay.syncCount = (prevDay.syncCount || 0) + 1;
+      }
+      return { total: prevItems.length, added: 0, changed: 0, cancelled: 0 };
+    }
+
+    // Build queue buckets by (category|shipKey) from prevItems so multiple legs for same ship match cleanly
+    var prevBuckets = {};
+    prevItems.forEach(function(p, idx){
+      var bk = p.category + "|" + p.key;
+      if(!prevBuckets[bk]) prevBuckets[bk] = [];
+      prevBuckets[bk].push({ item: p, used: false, idx: idx });
+    });
+
+    var merged = [];
+    var addedCount = 0;
+    var changedCount = 0;
+    var cancelledCount = 0;
+
+    fresh.forEach(function(curr){
+      var bk = curr.category + "|" + curr.key;
+      var bucket = prevBuckets[bk] || [];
+      var matched = null;
+
+      // Prefer exact route match first, then first unused item in same category+ship
+      for(var i = 0; i < bucket.length; i++){
+        if(!bucket[i].used && bucket[i].item.route === curr.route){
+          matched = bucket[i]; break;
+        }
+      }
+      if(!matched){
+        for(var j = 0; j < bucket.length; j++){
+          if(!bucket[j].used){ matched = bucket[j]; break; }
+        }
+      }
+
+      if(matched){
+        matched.used = true;
+        var prev = matched.item;
+        var origTime = prev.origTime || prev.time;
+        var timeChanged = !!(
+          prev.time && curr.time &&
+          prev.time !== "--:--" && curr.time !== "--:--" &&
+          prev.time !== curr.time
+        );
+        var wasAlreadyChanged = prev.status === "changed" && origTime && origTime !== curr.time;
+
+        var rec = Object.assign({}, curr, {
+          status: (timeChanged || wasAlreadyChanged) ? "changed" : "active",
+          origTime: (timeChanged || wasAlreadyChanged) ? origTime : curr.time,
+          prevTime: timeChanged ? prev.time : (wasAlreadyChanged ? prev.prevTime : ""),
+          isNew: false
+        });
+        if(rec.status === "changed") changedCount++;
+        merged.push(rec);
+      } else {
+        // BRAND NEW ship appearing in this sync (e.g. newly added on Tomorrow's schedule!)
+        var isBrandNew = hadPrevData;
+        if(isBrandNew) addedCount++;
+        merged.push(Object.assign({}, curr, {
+          status: "active",
+          origTime: curr.time,
+          prevTime: "",
+          isNew: isBrandNew
+        }));
+      }
+    });
+
+    // Any previously active ship missing from non-empty fresh server list -> mark red "cancelled"
+    Object.keys(prevBuckets).forEach(function(bk){
+      prevBuckets[bk].forEach(function(entry){
+        if(!entry.used){
+          var p = entry.item;
+          var cancRec = Object.assign({}, p, {
+            status: "cancelled",
+            isNew: false
+          });
+          cancelledCount++;
+          merged.push(cancRec);
+        }
+      });
+    });
+
+    // Sort strictly A–Z by vessel name (cancelled at bottom within A-Z or inline A-Z)
+    merged.sort(function(a, b){
+      var ac = a.status === "cancelled" ? 1 : 0;
+      var bc = b.status === "cancelled" ? 1 : 0;
+      if(ac !== bc) return ac - bc;
+      return a.name.localeCompare(b.name, "vi", { sensitivity: "base" });
+    });
+
+    state.days[dateIso] = {
+      items: merged,
+      lastSync: syncedAt,
+      syncEpochMs: syncedEpochMs,
+      syncCount: ((prevDay && prevDay.syncCount) || 0) + 1,
+      newCount: addedCount
+    };
+
+    return { total: merged.length, added: addedCount, changed: changedCount, cancelled: cancelledCount };
+  }
+
+  // ===========================================================================
+  // Sync Trigger & Native Callbacks
+  // ===========================================================================
+  function triggerSync(manual){
+    if(state.syncing) return;
+    var dates = getTodayTomorrowIso();
+    var b = getBridge();
+    state.syncing = true;
+    state.lastError = "";
+    renderHeader();
+
+    if(b && typeof b.syncSchedule === "function"){
+      try {
+        b.syncSchedule(rules.source_url || DEFAULT_RULES.source_url, dates.today, dates.tomorrow);
+        return;
+      } catch(e){
+        state.syncing = false;
+        state.lastError = "Lỗi gọi cầu nối Android: " + (e.message || e);
+        renderAll();
+        showToast("⚠️ " + state.lastError);
         return;
       }
-      if (res.hasUpdate) {
-        pendingOtaUrl = res.apkUrl;
-        document.getElementById('otaBannerText').textContent = 'Có bản mới v' + res.remoteVersionName + ' (' + res.remoteVersionCode + ')';
-        document.getElementById('otaBanner').classList.add('show');
-        document.getElementById('otaStatusMsg').innerHTML =
-          '✅ <b>Đã có bản mới: v' + escapeHtml(res.remoteVersionName) + ' (' + res.remoteVersionCode + ')</b><br/>' +
-          escapeHtml(res.releaseNotes || 'Sẵn sàng tải xuống và cài đặt.');
-        document.getElementById('btnInstallOta').style.display = 'block';
-      } else {
-        document.getElementById('otaStatusMsg').innerHTML =
-          '✔️ Bạn đang dùng phiên bản mới nhất <b>v' + escapeHtml(res.currentVersionName) + ' (' + res.currentVersionCode + ')</b>.';
-        document.getElementById('btnInstallOta').style.display = 'none';
-      }
-    } catch (e) {}
-  };
-
-  function startOtaDownload() {
-    if (!pendingOtaUrl) return;
-    document.getElementById('btnInstallOta').disabled = true;
-    document.getElementById('otaProgressWrap').style.display = 'block';
-    document.getElementById('otaProgressBar').style.width = '5%';
-    document.getElementById('otaStatusMsg').textContent = 'Đang tải file APK và kiểm tra tính toàn vẹn...';
-    if (window.AndroidBridge && window.AndroidBridge.downloadAndInstallOta) {
-      window.AndroidBridge.downloadAndInstallOta(pendingOtaUrl);
     }
+
+    // Browser preview fallback (non-APK environment)
+    fetch((rules.source_url || DEFAULT_RULES.source_url) + "&_ts=" + Date.now())
+      .then(function(r){ return r.text(); })
+      .then(function(html){
+        handleSyncBundle({
+          ok: true,
+          syncedAt: pad(dates.hour) + ":" + pad(dates.min) + " " + vnShort(dates.today),
+          syncedEpochMs: Date.now(),
+          todayIso: dates.today,
+          tomorrowIso: dates.tomorrow,
+          todayPages: [{ label: "browser_p1", html: html }],
+          tomorrowPages: [{ label: "browser_p1", html: html }],
+          diagnostics: { httpStatus: 200, todayPagesFetched: 1, tomorrowPagesFetched: 1, mode: "browser" }
+        });
+      })
+      .catch(function(){
+        state.syncing = false;
+        state.lastError = "Chạy ngoài APK Android nên bị trình duyệt chặn CORS trang Cảng vụ.";
+        renderAll();
+        if(manual) showToast("⚠️ Mở bằng ứng dụng APK để đồng bộ trực tiếp không qua proxy");
+      });
   }
 
-  window.onOtaDownloadProgress = function(jsonStr) {
+  window.__onNativeScheduleSync = function(b64){
     try {
-      var p = JSON.parse(jsonStr);
-      if (p.status === 'downloading') {
-        document.getElementById('otaProgressWrap').style.display = 'block';
-        document.getElementById('otaProgressBar').style.width = p.percent + '%';
-        document.getElementById('otaStatusMsg').textContent = 'Đang tải xuống: ' + p.percent + '% (' + p.downloadedMb + ' / ' + p.totalMb + ' MB)';
-      } else if (p.status === 'ready') {
-        document.getElementById('otaProgressBar').style.width = '100%';
-        document.getElementById('otaStatusMsg').innerHTML = '✅ ' + escapeHtml(p.message);
-        document.getElementById('btnInstallOta').disabled = false;
-      } else if (p.status === 'need_permission') {
-        document.getElementById('otaStatusMsg').innerHTML = '🔐 ' + escapeHtml(p.message);
-        document.getElementById('btnInstallOta').disabled = false;
-      } else if (p.status === 'error') {
-        document.getElementById('otaStatusMsg').innerHTML = '<span style="color:#ef4444">❌ ' + escapeHtml(p.message) + '</span>';
-        document.getElementById('btnInstallOta').disabled = false;
-      }
-    } catch (e) {}
+      var jsonStr = decodeBase64Utf8(b64);
+      var bundle = JSON.parse(jsonStr);
+      handleSyncBundle(bundle);
+    } catch(e){
+      state.syncing = false;
+      state.lastError = "Lỗi giải mã dữ liệu đồng bộ: " + (e.message || e);
+      renderAll();
+      showToast("⚠️ " + state.lastError);
+    }
   };
 
-  function setType(t) {
-    activeType = t;
-    var els = document.querySelectorAll('.stat');
-    for (var i = 0; i < els.length; i++) {
-      els[i].classList.toggle('active', els[i].getAttribute('data-type') === t);
+  function handleSyncBundle(bundle){
+    state.syncing = false;
+    var dates = getTodayTomorrowIso();
+    var todayIso = (bundle && bundle.todayIso) || dates.today;
+    var tomorrowIso = (bundle && bundle.tomorrowIso) || dates.tomorrow;
+
+    if(!bundle || !bundle.ok){
+      state.lastError = (bundle && bundle.error) || "Không tải được lịch tàu Cảng vụ";
+      renderAll();
+      showToast("⚠️ " + state.lastError);
+      return;
     }
-    render();
+
+    var syncedAt = bundle.syncedAt || (pad(dates.hour) + ":" + pad(dates.min) + " " + vnShort(todayIso));
+    var syncedEpochMs = bundle.syncedEpochMs || Date.now();
+
+    var pToday = parseHtmlPages(bundle.todayPages || [], todayIso, todayIso, tomorrowIso);
+    var pTom = parseHtmlPages(bundle.tomorrowPages || [], tomorrowIso, todayIso, tomorrowIso);
+
+    // Cross-route rows strictly by their parsed dateIso
+    var allToday = [];
+    var allTomorrow = [];
+    pToday.items.concat(pTom.items).forEach(function(it){
+      if(it.dateIso === todayIso) allToday.push(it);
+      else if(it.dateIso === tomorrowIso) allTomorrow.push(it);
+    });
+
+    var resToday = mergeDaySnapshot(todayIso, allToday, syncedAt, syncedEpochMs);
+    var resTom = mergeDaySnapshot(tomorrowIso, allTomorrow, syncedAt, syncedEpochMs);
+
+    state.diagnostics = {
+      syncedAt: syncedAt,
+      native: bundle.diagnostics || {},
+      parseToday: pToday.stats,
+      parseTomorrow: pTom.stats,
+      countsToday: { total: resToday.total, added: resToday.added, changed: resToday.changed, cancelled: resToday.cancelled },
+      countsTomorrow: { total: resTom.total, added: resTom.added, changed: resTom.changed, cancelled: resTom.cancelled }
+    };
+    state.lastError = "";
+    saveState();
+    renderAll();
+
+    var msg = "✓ Hôm nay: " + resToday.total + " • Mai: " + resTom.total;
+    var totalNew = resToday.added + resTom.added;
+    var totalChg = resToday.changed + resTom.changed;
+    if(totalNew > 0) msg += " (+" + totalNew + " mới)";
+    if(totalChg > 0) msg += " (" + totalChg + " đổi giờ)";
+    showToast(msg);
   }
 
-  function toggleTheme() {
-    document.body.classList.toggle('light');
+  // ===========================================================================
+  // Zero-Cache Native HTTP Helper (for parser_rules.json & OTA version.json)
+  // ===========================================================================
+  window.__onNativeHttpResult = function(reqId, b64){
+    var cb = pendingHttp[reqId];
+    delete pendingHttp[reqId];
+    if(!cb) return;
+    try {
+      var res = JSON.parse(decodeBase64Utf8(b64));
+      cb(res);
+    } catch(e){
+      cb({ ok: false, error: e.message || "Decode error" });
+    }
+  };
+
+  function nativeHttpGet(url, cb){
+    var b = getBridge();
+    if(b && typeof b.httpGet === "function"){
+      var id = "req_" + (++httpReqSeq) + "_" + Date.now();
+      pendingHttp[id] = cb;
+      try { b.httpGet(url, id); return; } catch(e){ delete pendingHttp[id]; }
+    }
+    fetch(url + (url.indexOf("?") > -1 ? "&" : "?") + "_ts=" + Date.now())
+      .then(function(r){ return r.text().then(function(t){ cb({ ok: r.ok, code: r.status, body: t }); }); })
+      .catch(function(err){ cb({ ok: false, code: 0, body: "", error: err.message || "Network error" }); });
   }
 
-  function render() {
-    var q = (document.getElementById('searchInput').value || '').toLowerCase().trim();
-    var src = document.getElementById('sourceFilter').value;
-    var ships = state.ships || [];
+  function fetchRemoteParserRules(silent){
+    nativeHttpGet(RULES_URL, function(res){
+      if(res && res.ok && res.body){
+        try {
+          var parsed = JSON.parse(res.body);
+          if(parsed && parsed.category_keywords && parsed.external_locations){
+            rules = parsed;
+            try { localStorage.setItem(RULES_CACHE_KEY, JSON.stringify(parsed)); } catch(e){}
+            updateSettingsView();
+            if(!silent){
+              showToast("✓ Đã cập nhật luật đọc v" + (parsed.version || "mới") + " — đang đồng bộ lại...");
+              triggerSync(false);
+            }
+            return;
+          }
+        } catch(e){}
+      }
+      if(!silent) showToast("Đang dùng bộ luật đọc v5.0.0 tích hợp sẵn");
+    });
+  }
 
-    var bySource = src === 'all' ? ships : ships.filter(function(s) { return s.source === src; });
-    
+  function checkOtaUpdate(silent){
+    nativeHttpGet(OTA_URL, function(res){
+      if(res && res.ok && res.body){
+        try {
+          var info = JSON.parse(res.body);
+          var remoteCode = Number(info.versionCode || info.build || 0);
+          var remoteVer = info.versionName || info.version || "";
+          var apkUrl = info.apkUrl || info.downloadUrl || info.url || "";
+          if(remoteCode > (Number(appInfo.versionCode) || APP_CODE) && apkUrl){
+            latestOtaApkUrl = apkUrl;
+            document.getElementById("otaBarSub").textContent = "Bản v" + remoteVer + (info.notes ? (" — " + info.notes) : "");
+            document.getElementById("otaBar").classList.add("show");
+            if(!silent) showToast("🚀 Có bản cập nhật mới v" + remoteVer);
+            return;
+          }
+          if(!silent) showToast("✓ Đang ở bản mới nhất v" + appInfo.versionName);
+          return;
+        } catch(e){}
+      }
+      if(!silent) showToast("Chưa kiểm tra được bản cập nhật OTA");
+    });
+  }
+
+  function buildShipFlagsJsonExport(){
+    var ships = {};
+    var imos = {};
+    Object.keys(flagBank).sort().forEach(function(k){
+      var v = flagBank[k];
+      if(!v || (v.flag !== "vn" && v.flag !== "foreign")) return;
+      ships[k] = { flag: v.flag, country: v.country || (v.flag === "vn" ? "VN" : "") };
+      if(v.imo && v.imo.length === 7){
+        imos[v.imo] = { flag: v.flag, country: v.country || (v.flag === "vn" ? "VN" : "") };
+      }
+    });
+    var dates = getTodayTomorrowIso();
+    return JSON.stringify({
+      version: "1.0",
+      updated_at: dates.today,
+      notes: "Xuất trực tiếp từ Lịch Tàu TP.HCM v5.0.0 cho App AI Điều Độ Sà Lan",
+      vn_prefixes: rules.vn_ship_prefixes || DEFAULT_RULES.vn_ship_prefixes,
+      imos: imos,
+      ships: ships
+    }, null, 2);
+  }
+
+  // ===========================================================================
+  // UI Rendering
+  // ===========================================================================
+  function applyTheme(){
+    var isLight = state.theme === "light";
+    document.body.classList.toggle("light", isLight);
+    document.getElementById("btnTheme").textContent = isLight ? "🌙" : "☀️";
+    var b = getBridge();
+    if(b && typeof b.setTheme === "function"){
+      try { b.setTheme(!isLight); } catch(e){}
+    }
+  }
+
+  function getActiveDayIso(){
+    var dates = getTodayTomorrowIso();
+    return state.dayTab === "tomorrow" ? dates.tomorrow : dates.today;
+  }
+
+  function getDayItems(dateIso){
+    var d = state.days[dateIso];
+    return (d && Array.isArray(d.items)) ? d.items : [];
+  }
+
+  function renderHeader(){
+    var btn = document.getElementById("btnSync");
+    if(state.syncing){
+      btn.className = "sync-btn syncing";
+      btn.textContent = "🔄 Đang đồng bộ...";
+    } else if(state.lastError){
+      btn.className = "sync-btn error";
+      btn.textContent = "⚠️ Thử lại";
+    } else {
+      btn.className = "sync-btn";
+      btn.textContent = "✓ Đã đồng bộ";
+    }
+
+    var activeIso = getActiveDayIso();
+    var dayObj = state.days[activeIso];
+    var activeItems = getDayItems(activeIso).filter(function(it){ return it.status !== "cancelled"; });
+    document.getElementById("metaUpdated").textContent = dayObj && dayObj.lastSync
+      ? ("Cập nhật: " + dayObj.lastSync + " (GMT+7)")
+      : "Cập nhật: Chưa đồng bộ";
+    document.getElementById("metaCount").innerHTML = "Cảng vụ: <strong>" + activeItems.length + " lượt</strong>";
+    document.getElementById("verTag").textContent = "v" + (appInfo.versionName || APP_VER);
+  }
+
+  function updateSettingsView(){
+    document.getElementById("flagBankCount").textContent = Object.keys(flagBank).length;
+    document.getElementById("rulesStatusText").textContent = "Luật đọc hiện tại: v" + (rules.version || APP_VER) + " (" + (rules.updated_at || "tích hợp") + ")";
+    var dBox = document.getElementById("diagBox");
+    if(!state.diagnostics){
+      dBox.textContent = "Chưa có nhật ký đồng bộ.";
+      return;
+    }
+    var d = state.diagnostics;
+    var n = d.native || {};
+    var pt = d.parseToday || {};
+    var pm = d.parseTomorrow || {};
+    var ct = d.countsToday || {};
+    var cm = d.countsTomorrow || {};
+    var lines = [
+      "🕒 Lần đồng bộ cuối: " + (d.syncedAt || "--"),
+      "🌐 HTTP: " + (n.httpStatus || "--") + " • Trang chính: " + (n.firstPageBytes || 0) + " bytes",
+      "📄 Hôm nay: " + (n.todayPagesFetched || 0) + " trang • " + (pt.tablesMatched || 0) + "/" + (pt.tablesTotal || 0) + " bảng • " + (ct.total || 0) + " tàu (+" + (ct.added || 0) + " mới, " + (ct.changed || 0) + " đổi giờ)",
+      "📄 Ngày mai (" + (n.tomorrowMethod || "--") + "): " + (n.tomorrowPagesFetched || 0) + " trang • " + (pm.tablesMatched || 0) + "/" + (pm.tablesTotal || 0) + " bảng • " + (cm.total || 0) + " tàu (+" + (cm.added || 0) + " mới, " + (cm.changed || 0) + " đổi giờ)",
+      "🔎 Ô ngày phát hiện: " + ((n.dateFields && n.dateFields.length) ? n.dateFields.join(", ") : "Không có") + " • Nút: " + (n.submitButton || "none")
+    ];
+    if(n.warnings && n.warnings.length){
+      lines.push("⚠️ Cảnh báo: " + n.warnings.join(" | "));
+    }
+    dBox.textContent = lines.join("\n");
+  }
+
+  function renderAll(){
+    applyTheme();
+    renderHeader();
+
+    var dates = getTodayTomorrowIso();
+    var todayItemsAll = getDayItems(dates.today);
+    var tomItemsAll = getDayItems(dates.tomorrow);
+    var todayActiveCnt = todayItemsAll.filter(function(i){ return i.status !== "cancelled"; }).length;
+    var tomActiveCnt = tomItemsAll.filter(function(i){ return i.status !== "cancelled"; }).length;
+    var tomNewCnt = (state.days[dates.tomorrow] && state.days[dates.tomorrow].newCount) || 0;
+
+    var tabT = document.getElementById("tabToday");
+    var tabM = document.getElementById("tabTomorrow");
+    tabT.classList.toggle("active", state.dayTab === "today");
+    tabM.classList.toggle("active", state.dayTab === "tomorrow");
+    tabT.innerHTML = "Hôm nay " + vnShort(dates.today) + " (" + todayActiveCnt + ")";
+    tabM.innerHTML = "Ngày mai " + vnShort(dates.tomorrow) + " (" + tomActiveCnt + ")" + (tomNewCnt > 0 ? ' <span class="day-new-dot">+' + tomNewCnt + ' mới</span>' : "");
+
+    var activeIso = getActiveDayIso();
+    var dayItems = getDayItems(activeIso);
+
+    var cntA = 0, cntD = 0, cntS = 0;
+    var nNew = 0, nChg = 0, nCan = 0;
+    dayItems.forEach(function(it){
+      if(it.status !== "cancelled"){
+        if(it.category === "arrival") cntA++;
+        else if(it.category === "departure") cntD++;
+        else cntS++;
+      }
+      if(it.isNew) nNew++;
+      if(it.status === "changed") nChg++;
+      if(it.status === "cancelled") nCan++;
+    });
+
+    document.getElementById("cntArrival").textContent = cntA;
+    document.getElementById("cntDeparture").textContent = cntD;
+    document.getElementById("cntShifting").textContent = cntS;
+
+    document.querySelectorAll(".cat-btn").forEach(function(btn){
+      btn.classList.toggle("active", btn.getAttribute("data-cat") === state.catTab);
+    });
+
+    // Change filter bar (only shown if changes exist)
+    var chgBar = document.getElementById("changeBar");
+    if(nNew > 0 || nChg > 0 || nCan > 0){
+      var cHtml = '<button type="button" class="chg-pill ' + (state.changeFilter==="all"?"active":"") + '" data-chg="all">Tất cả</button>';
+      if(nNew > 0) cHtml += '<button type="button" class="chg-pill new ' + (state.changeFilter==="new"?"active":"") + '" data-chg="new">🟢 Mới (' + nNew + ')</button>';
+      if(nChg > 0) cHtml += '<button type="button" class="chg-pill warn ' + (state.changeFilter==="changed"?"active":"") + '" data-chg="changed">🟡 Đổi giờ (' + nChg + ')</button>';
+      if(nCan > 0) cHtml += '<button type="button" class="chg-pill bad ' + (state.changeFilter==="cancelled"?"active":"") + '" data-chg="cancelled">🔴 Đã hủy (' + nCan + ')</button>';
+      chgBar.innerHTML = cHtml;
+      chgBar.classList.add("show");
+    } else {
+      state.changeFilter = "all";
+      chgBar.innerHTML = "";
+      chgBar.classList.remove("show");
+    }
+
+    // Info / error banner
+    var infoEl = document.getElementById("infoBanner");
+    if(state.lastError){
+      infoEl.textContent = "⚠️ " + state.lastError;
+      infoEl.classList.add("show");
+    } else if(state.dayTab === "tomorrow" && tomActiveCnt === 0 && dates.hour < (rules.tomorrow_cutoff_hour || 15)){
+      infoEl.textContent = "ℹ️ Cảng vụ TP.HCM thường cập nhật kế hoạch ngày mai sau 15:00 chiều. Bấm Đồng bộ bất cứ lúc nào để kéo tên tàu mới ngay lập tức.";
+      infoEl.classList.add("show");
+    } else {
+      infoEl.classList.remove("show");
+    }
+
+    // Filter by category, changeFilter, and STRICT vessel name search
+    var qNorm = cleanWs(stripAccent(state.search || ""));
+    document.getElementById("btnClearSearch").classList.toggle("show", !!state.search);
+
+    var filtered = dayItems.filter(function(it){
+      if(it.category !== state.catTab) return false;
+      if(state.changeFilter === "new" && !it.isNew) return false;
+      if(state.changeFilter === "changed" && it.status !== "changed") return false;
+      if(state.changeFilter === "cancelled" && it.status !== "cancelled") return false;
+      if(qNorm){
+        // STRICTLY search by vessel name only!
+        var nmNorm = stripAccent(it.name || "");
+        if(nmNorm.indexOf(qNorm) === -1) return false;
+      }
+      return true;
+    });
+
+    var listEl = document.getElementById("shipList");
+    if(!filtered.length){
+      var catLabel = state.catTab === "arrival" ? "Cập cảng" : (state.catTab === "departure" ? "Rời cảng" : "Dời cảng");
+      var dayLabel = state.dayTab === "today" ? ("Hôm nay (" + vnShort(dates.today) + ")") : ("Ngày mai (" + vnShort(dates.tomorrow) + ")");
+      listEl.innerHTML = '<div class="empty-box">' +
+        (qNorm ? ('Không tìm thấy tàu nào có tên chứa "<strong>' + esc(state.search) + '</strong>" trong mục ' + catLabel + '.') : ('Chưa có tàu ' + catLabel + ' cho ' + dayLabel + '.')) +
+        '</div>';
+      updateSettingsView();
+      return;
+    }
+
+    var html = "";
+    filtered.forEach(function(it, idx){
+      var cardCls = "ship-card cat-" + it.category +
+        (it.status === "changed" ? " is-changed" : "") +
+        (it.status === "cancelled" ? " is-cancelled" : "");
+
+      html += '<div class="' + cardCls + '">';
+      html += '<div class="ship-top">';
+      html += '<div class="ship-name-wrap">';
+      html += '<div class="ship-name">' + esc(it.name) + '</div>';
+      html += '<div class="ship-badges">';
+      if(it.flag === "vn") html += '<span class="tag vn">🇻🇳 VN</span>';
+      else if(it.flag === "foreign") html += '<span class="tag foreign">🌐 ' + esc(it.country || "Ngoại") + '</span>';
+      if(it.isNew) html += '<span class="tag new">🟢 MỚI</span>';
+      if(it.status === "changed") html += '<span class="tag changed">🟡 ĐỔI GIỜ</span>';
+      if(it.status === "cancelled") html += '<span class="tag cancelled">🔴 ĐÃ HỦY</span>';
+      if(it.imo) html += '<span class="tag">IMO ' + esc(it.imo) + '</span>';
+      html += '</div></div>';
+
+      html += '<div class="ship-time-box">';
+      html += '<div class="ship-time">🕒 ' + esc(it.time || "--:--") + '</div>';
+      if(it.status === "changed" && it.origTime && it.origTime !== it.time){
+        html += '<div class="ship-prev-time">' + esc(it.origTime) + ' → ' + esc(it.time) + '</div>';
+      }
+      html += '</div></div>';
+
+      if(it.route){
+        html += '<div class="ship-route"><span>📍</span><span>' + esc(it.route) + '</span></div>';
+      }
+
+      var specs = [];
+      if(it.loa) specs.push("Dài: " + it.loa);
+      if(it.draft) specs.push("Mớn: " + it.draft);
+      if(it.dwt) specs.push("DWT: " + it.dwt);
+      if(it.grt) specs.push("GRT: " + it.grt);
+      if(it.agent) specs.push("ĐL: " + it.agent);
+      if(specs.length){
+        html += '<div class="ship-specs">';
+        specs.forEach(function(sp){ html += '<span class="spec-pill">' + esc(sp) + '</span>'; });
+        html += '</div>';
+      }
+      if(it.note){
+        html += '<div class="ship-note">📝 ' + esc(it.note) + '</div>';
+      }
+
+      html += '<div class="ship-actions">';
+      html += '<button type="button" class="act-btn" data-act="vf" data-name="' + esc(it.name) + '" data-imo="' + esc(it.imo || "") + '">🧭 VesselFinder</button>';
+      html += '<button type="button" class="act-btn" data-act="copy" data-idx="' + idx + '">📋 Copy</button>';
+      html += '</div></div>';
+    });
+
+    listEl.innerHTML = html;
+    listEl._renderedItems = filtered;
+    updateSettingsView();
+  }
+
+  // ===========================================================================
+  // Events
+  // ===========================================================================
+  document.getElementById("btnSync").addEventListener("click", function(){ triggerSync(true); });
+  document.getElementById("btnTheme").addEventListener("click", function(){
+    state.theme = state.theme === "dark" ? "light" : "dark";
+    saveState();
+    applyTheme();
+  });
+
+  document.getElementById("btnSettings").addEventListener("click", function(){
+    updateSettingsView();
+    document.getElementById("settingsModal").classList.add("open");
+  });
+  document.getElementById("btnCloseSettings").addEventListener("click", function(){
+    document.getElementById("settingsModal").classList.remove("open");
+  });
+  document.getElementById("settingsModal").addEventListener("click", function(e){
+    if(e.target === this) this.classList.remove("open");
+  });
+
+  document.getElementById("btnForceSync").addEventListener("click", function(){
+    document.getElementById("settingsModal").classList.remove("open");
+    var b = getBridge();
+    if(b && typeof b.clearWebCache === "function"){ try { b.clearWebCache(); } catch(e){} }
+    triggerSync(true);
+  });
+
+  document.getElementById("btnExportFlags").addEventListener("click", function(){
+    var cnt = Object.keys(flagBank).length;
+    if(!cnt){ showToast("Chưa có dữ liệu quốc tịch tàu để xuất"); return; }
+    copyToClipboard(buildShipFlagsJsonExport(), "✓ Đã copy ship_flags.json (" + cnt + " tàu) cho App AI");
+  });
+
+  document.getElementById("btnReloadRules").addEventListener("click", function(){
+    fetchRemoteParserRules(false);
+  });
+
+  document.getElementById("btnCheckOta").addEventListener("click", function(){
+    checkOtaUpdate(false);
+  });
+
+  document.getElementById("btnInstallOta").addEventListener("click", function(){
+    if(latestOtaApkUrl) openExternalUrl(latestOtaApkUrl);
+  });
+
+  document.getElementById("btnClearData").addEventListener("click", function(){
+    state.days = {};
+    state.diagnostics = null;
+    state.changeFilter = "all";
+    var b = getBridge();
+    if(b && typeof b.clearWebCache === "function"){ try { b.clearWebCache(); } catch(e){} }
+    saveState();
+    document.getElementById("settingsModal").classList.remove("open");
+    renderAll();
+    showToast("🗑️ Đã xóa bộ nhớ đệm — đang đồng bộ mới...");
+    triggerSync(true);
+  });
+
+  document.querySelectorAll(".day-btn").forEach(function(btn){
+    btn.addEventListener("click", function(){
+      var nextDay = this.getAttribute("data-day");
+      state.dayTab = nextDay;
+      state.changeFilter = "all";
+      saveState();
+      renderAll();
+      // Auto-refresh when switching to Tomorrow if data is older than 2 minutes (100% live!)
+      var targetIso = getActiveDayIso();
+      var dayObj = state.days[targetIso];
+      if(!state.syncing && (!dayObj || (Date.now() - (dayObj.syncEpochMs || 0)) > 120000)){
+        triggerSync(false);
+      }
+    });
+  });
+
+  document.querySelectorAll(".cat-btn").forEach(function(btn){
+    btn.addEventListener("click", function(){
+      state.catTab = this.getAttribute("data-cat");
+      saveState();
+      renderAll();
+    });
+  });
+
+  document.getElementById("changeBar").addEventListener("click", function(e){
+    var p = e.target.closest("[data-chg]");
+    if(!p) return;
+    state.changeFilter = p.getAttribute("data-chg") || "all";
+    renderAll();
+  });
+
+  var sIn = document.getElementById("searchInput");
+  sIn.addEventListener("input", function(){
+    state.search = this.value;
+    renderAll();
+  });
+  document.getElementById("btnSearch").addEventListener("click", function(){
+    state.search = sIn.value;
+    renderAll();
+  });
+  document.getElementById("btnClearSearch").addEventListener("click", function(){
+    sIn.value = "";
+    state.search = "";
+    renderAll();
+  });
+
+  document.getElementById("shipList").addEventListener("click", function(e){
+    var btn = e.target.closest("[data-act]");
+    if(!btn) return;
+    var act = btn.getAttribute("data-act");
+    if(act === "vf"){
+      var nm = btn.getAttribute("data-name") || "";
+      var imo = btn.getAttribute("data-imo") || "";
+      var url = imo
+        ? ("https://www.vesselfinder.com/vessels/details/" + encodeURIComponent(imo))
+        : ("https://www.vesselfinder.com/vessels?name=" + encodeURIComponent(nm));
+      openExternalUrl(url);
+    } else if(act === "copy"){
+      var idx = parseInt(btn.getAttribute("data-idx"), 10);
+      var list = this._renderedItems || [];
+      var it = list[idx];
+      if(!it) return;
+      var catLbl = it.category === "arrival" ? "Cập cảng" : (it.category === "departure" ? "Rời cảng" : "Dời cảng");
+      var flagLbl = it.flag === "vn" ? " [VN]" : (it.flag === "foreign" ? (" [" + (it.country || "Ngoại") + "]") : "");
+      var text = it.name + flagLbl + " - " + (it.to || it.route || "") + " (" + catLbl + " " + it.time + " " + vnShort(it.dateIso) + ")";
+      copyToClipboard(text, "✓ Đã copy thông tin tàu " + it.name);
+    }
+  });
+
+  // ===========================================================================
+  // Boot
+  // ===========================================================================
+  loadState();
+  var bInit = getBridge();
+  if(bInit && typeof bInit.getAppInfo === "function"){
+    try {
+      var info = JSON.parse(bInit.getAppInfo());
+      if(info && info.versionName) appInfo = info;
+    } catch(e){}
+  }
+  renderAll();
+  fetchRemoteParserRules(true);
+  checkOtaUpdate(true);
+  triggerSync(false);
+})();
+</script>
+</body>
+</html>

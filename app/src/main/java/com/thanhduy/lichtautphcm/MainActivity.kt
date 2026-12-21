@@ -1,2593 +1,967 @@
 package com.thanhduy.lichtautphcm
 
 import android.annotation.SuppressLint
-import android.content.BroadcastReceiver
 import android.content.ClipData
-import android.content.IntentFilter
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.Typeface
-import android.graphics.drawable.ColorDrawable
-import android.graphics.drawable.GradientDrawable
 import android.net.Uri
-import android.net.http.SslError
+import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
-import android.text.Editable
-import android.text.TextWatcher
-import android.util.TypedValue
-import android.view.Gravity
+import android.util.Base64
 import android.view.View
 import android.view.ViewGroup
-import android.view.inputmethod.EditorInfo
-import android.view.inputmethod.InputMethodManager
-import android.webkit.CookieManager
-import android.webkit.RenderProcessGoneDetail
-import android.webkit.SslErrorHandler
+import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.BaseAdapter
-import android.widget.Button
-import android.widget.EditText
-import android.widget.FrameLayout
-import android.widget.LinearLayout
-import android.widget.ListView
-import android.widget.ProgressBar
-import android.widget.ScrollView
-import android.widget.TextView
-import android.widget.Toast
-import android.app.Activity
-import android.app.AlertDialog
-import android.text.TextUtils
-import androidx.core.content.ContextCompat
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
-import kotlinx.coroutines.CoroutineExceptionHandler
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
+import androidx.appcompat.app.AppCompatActivity
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.net.CookieManager
+import java.net.CookiePolicy
+import java.net.HttpCookie
+import java.net.HttpURLConnection
+import java.net.URI
+import java.net.URL
+import java.net.URLEncoder
+import java.nio.charset.Charset
+import java.security.SecureRandom
+import java.security.cert.X509Certificate
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.zip.GZIPInputStream
+import javax.net.ssl.HostnameVerifier
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLException
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
 
-class MainActivity : Activity() {
+class MainActivity : AppCompatActivity() {
 
-    private companion object {
-        const val PREFS = "lich_tau_prefs"
-        const val K_CACHE = "ship_cache_v27"
-        const val K_TIME_HIST = "ship_time_hist_v5"
-        const val K_LAST_OTA_CHECK = "last_ota_check_ms"
-        const val K_REPO = "ota_repo_v1"
-        const val K_LIGHT = "light_theme_v1"
-        const val DEFAULT_REPO = "tranthanhduy27042002-glitch/LichTauTPHCM"
-        const val OTA_SILENT_INTERVAL_MS = 6L * 60L * 60L * 1000L
+    private lateinit var webView: WebView
+    private val syncExecutor = Executors.newSingleThreadExecutor()
+    private val httpExecutor = Executors.newFixedThreadPool(2)
+    private val isSyncing = AtomicBoolean(false)
 
-        const val SYNC_IDLE = 0
-        const val SYNC_LOADING = 1
-        const val SYNC_SUCCESS = 2
-        const val SYNC_ERROR = 3
+    companion object {
+        private const val DEFAULT_SOURCE_URL =
+            "https://cangvuhanghaitphcm.gov.vn/index.aspx?page=shipschedule&cat=3107"
+        private const val USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+        private const val MAX_PAGES_PER_DAY = 12
     }
 
-    private val crashGuardHandler = CoroutineExceptionHandler { _, throwable ->
-        mainHandler.post {
-            if (isActivityAlive()) {
-                isSyncing = false
-                isSyncingTomorrow = false
-                isProbingTomorrow = false
-                updateSyncButtonAppearance(SYNC_ERROR)
-                val msg = throwable.message?.take(120) ?: throwable.javaClass.simpleName
-                errorTv.text = "Lỗi đồng bộ: $msg"
-                errorCard.visibility = View.VISIBLE
-            }
-        }
-    }
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main + crashGuardHandler)
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private var hiddenScraper: WebView? = null
-    private var webProbeToken = 0
-    private val activeProbeRunnables = mutableListOf<Runnable>()
-    private var pendingApk: File? = null
-
-    private var densityCache = 0f
-    private var lastSavedCacheStr = ""
-    private var lastSavedHistStr = ""
-    private var stateJson = JSONObject()
-    private var cachedShips = listOf<JSONObject>()
-    private var nameIndexMap = HashMap<JSONObject, String>()
-    private var nameCompactMap = HashMap<JSONObject, String>()
-    private var currentTodayKey = ShipRepository.getVnDateKey(0)
-    private var selectedDateKey = currentTodayKey
-    private var activeType = "in"
-    private var searchQueryNorm = ""
-    private var isLight = false
-    private var isSyncing = false
-    private var isSyncingTomorrow = false
-    private var syncSessionToken = 0
-    private var isProbingTomorrow = false
-    private var tomorrowWebProbedDate = ""
-    private var syncUiState = SYNC_IDLE
-    private var lastSyncMillis = 0L
-
-    private var otaUrl = ""
-    private var otaLabel = ""
-    private var otaNotes = ""
-
-    private lateinit var rootFrame: FrameLayout
-    private lateinit var hiddenWebHost: FrameLayout
-    private lateinit var rootLayout: LinearLayout
-    private lateinit var otaBanner: LinearLayout
-    private lateinit var otaBannerTv: TextView
-    private lateinit var headerCard: LinearLayout
-    private lateinit var titleTv: TextView
-    private lateinit var themeBtn: Button
-    private lateinit var settingsBtn: Button
-    private lateinit var syncBtn: Button
-    private lateinit var dividerView: View
-    private lateinit var updatedTv: TextView
-    private lateinit var sourceStatsTv: TextView
-    private lateinit var btnToday: Button
-    private lateinit var btnTomorrow: Button
-    private lateinit var announcementCard: LinearLayout
-    private lateinit var announcementTv: TextView
-    private lateinit var errorCard: LinearLayout
-    private lateinit var errorTv: TextView
-    private lateinit var searchBarBox: LinearLayout
-    private lateinit var searchInput: EditText
-    private lateinit var clearSearchBtn: Button
-    private lateinit var searchBtn: Button
-    private lateinit var shipListView: ListView
-    private lateinit var emptyTv: TextView
-
-    private lateinit var shipAdapter: ShipAdapter
-
-    private val statCards = LinkedHashMap<String, LinearLayout>()
-    private val statLabels = LinkedHashMap<String, TextView>()
-    private val statNums = LinkedHashMap<String, TextView>()
-    private val statDots = LinkedHashMap<String, View>()
-
-    private val colBg get() = Color.parseColor(if (isLight) "#F1F5F9" else "#0B1220")
-    private val colCard get() = Color.parseColor(if (isLight) "#FFFFFF" else "#131C2E")
-    private val colCardAlt get() = Color.parseColor(if (isLight) "#F8FAFC" else "#0F172A")
-    private val colBorder get() = Color.parseColor(if (isLight) "#CBD5E1" else "#1F2D47")
-    private val colText get() = Color.parseColor(if (isLight) "#0F172A" else "#F1F5F9")
-    private val colMuted get() = Color.parseColor(if (isLight) "#64748B" else "#94A3B8")
-    private val colAccent = Color.parseColor("#38BDF8")
-    private val colBlueBtn = Color.parseColor("#0284C7")
-    private val colSyncing = Color.parseColor("#D97706")
-    private val colSynced = Color.parseColor("#16A34A")
-    private val colError = Color.parseColor("#DC2626")
-
-    private val colIn = Color.parseColor("#22C55E")
-    private val colOut = Color.parseColor("#38BDF8")
-    private val colMove = Color.parseColor("#A855F7")
-    private val colYellow get() = Color.parseColor(if (isLight) "#CA8A04" else "#FACC15")
-    private val colRed = Color.parseColor("#EF4444")
-
-    private fun routeHighlightColor(type: String, isCancelled: Boolean): Int {
-        if (isCancelled) return colRed
-        return when (type) {
-            "out" -> Color.parseColor(if (isLight) "#0369A1" else "#7DD3FC")
-            "move" -> Color.parseColor(if (isLight) "#7E22CE" else "#D8B4FE")
-            else -> Color.parseColor(if (isLight) "#15803D" else "#86EFAC")
-        }
-    }
-
-    private val searchDebounce = Runnable { renderShips() }
-
-    private var timeReceiverRegistered = false
-
-    private val timeChangeReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            val action = intent?.action ?: return
-            if (action == Intent.ACTION_DATE_CHANGED ||
-                action == Intent.ACTION_TIME_CHANGED ||
-                action == Intent.ACTION_TIMEZONE_CHANGED
-            ) {
-                onClockOrTimezoneChanged()
-            }
-        }
-    }
-
-    private val autoSyncRunnable = Runnable {
-        checkNewDayOrAutoSync()
-        scheduleNextAutoSync()
-    }
-
-    private val midnightRolloverRunnable = Runnable {
-        onClockOrTimezoneChanged()
-        scheduleExactTimeTriggers()
-    }
-
+    @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        WindowCompat.setDecorFitsSystemWindows(window, false)
-        ParserConfig.loadCached(this)
-        isLight = getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(K_LIGHT, false)
-        currentTodayKey = ShipRepository.getVnDateKey(0)
-        selectedDateKey = currentTodayKey
 
-        buildUi()
-        setContentView(rootFrame)
-        ViewCompat.setOnApplyWindowInsetsListener(rootLayout) { v, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            v.setPadding(bars.left + dp(12), bars.top + dp(6), bars.right + dp(12), bars.bottom + dp(6))
-            insets
+        applyStatusBarStyle(true)
+
+        webView = WebView(this).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            setBackgroundColor(Color.parseColor("#0b1120"))
         }
-        applyTheme()
-        loadCache()
-        renderShips()
-        triggerSync()
-        mainHandler.postDelayed({ checkOtaSilentlyIfDue() }, 3000)
-    }
+        setContentView(webView)
 
-    private fun scheduleExactTimeTriggers() {
-        mainHandler.removeCallbacks(midnightRolloverRunnable)
-        mainHandler.postDelayed(midnightRolloverRunnable, ShipRepository.msUntilNextVnHour(0))
-        scheduleNextAutoSync()
-    }
+        val settings = webView.settings
+        settings.javaScriptEnabled = true
+        settings.domStorageEnabled = true
+        settings.databaseEnabled = true
+        settings.cacheMode = WebSettings.LOAD_NO_CACHE
+        settings.useWideViewPort = true
+        settings.loadWithOverviewMode = true
+        settings.allowFileAccess = true
+        settings.allowContentAccess = true
+        settings.builtInZoomControls = false
+        settings.displayZoomControls = false
+        settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
 
-    private fun scheduleNextAutoSync() {
-        mainHandler.removeCallbacks(autoSyncRunnable)
-        val intervalMs = ParserConfig.current.autoSyncMinutes.coerceAtLeast(5).toLong() * 60L * 1000L
-        val elapsed = if (lastSyncMillis > 0L) (System.currentTimeMillis() - lastSyncMillis).coerceAtLeast(0L) else 0L
-        val delayMs = (intervalMs - elapsed).coerceIn(30_000L, intervalMs)
-        mainHandler.postDelayed(autoSyncRunnable, delayMs)
-    }
-
-    private fun onClockOrTimezoneChanged() {
-        val realToday = ShipRepository.getVnDateKey(0)
-        val realTomorrow = ShipRepository.getVnDateKey(1)
-        val dayChanged = realToday != currentTodayKey
-        currentTodayKey = realToday
-        if (dayChanged || (selectedDateKey != realToday && selectedDateKey != realTomorrow)) {
-            selectedDateKey = realToday
-            tomorrowWebProbedDate = ""
-        }
-        // Immediately purge any stale yesterday entries from memory & cache
-        purgeYesterdayFromState()
-        renderShips()
-        syncSessionToken++
-        isSyncingTomorrow = false
-        if (!isSyncing) {
-            triggerSync()
-        }
-    }
-
-    override fun onStart() {
-        super.onStart()
-        // Battery-friendly: listen to date/time/timezone broadcasts & exact triggers ONLY while foregrounded
-        if (!timeReceiverRegistered) {
-            val filter = IntentFilter().apply {
-                addAction(Intent.ACTION_DATE_CHANGED)
-                addAction(Intent.ACTION_TIME_CHANGED)
-                addAction(Intent.ACTION_TIMEZONE_CHANGED)
-            }
-            runCatching {
-                ContextCompat.registerReceiver(this, timeChangeReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
-                timeReceiverRegistered = true
+        webView.clearCache(true)
+        webView.webChromeClient = WebChromeClient()
+        webView.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                val uri = request?.url ?: return false
+                val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: ""
+                if (scheme == "http" || scheme == "https") {
+                    openInBrowser(uri.toString())
+                    return true
+                }
+                return false
             }
         }
-        scheduleExactTimeTriggers()
-    }
 
-    override fun onResume() {
-        super.onResume()
-        val f = pendingApk
-        if (f != null && f.exists() && OtaUpdater.canInstallPackages(this)) {
-            pendingApk = null
-            OtaUpdater.installApk(this, f)
-        }
-        checkNewDayOrAutoSync()
-    }
-
-    override fun onStop() {
-        super.onStop()
-        if (timeReceiverRegistered) {
-            runCatching { unregisterReceiver(timeChangeReceiver) }
-            timeReceiverRegistered = false
-        }
-        mainHandler.removeCallbacks(autoSyncRunnable)
-        mainHandler.removeCallbacks(midnightRolloverRunnable)
-        mainHandler.removeCallbacks(searchDebounce)
-        destroyHiddenScraper()
-        // Release idle HTTP sockets on background thread so mobile modem drops to low-power sleep immediately
-        scope.launch(Dispatchers.IO) { ShipRepository.evictIdleConnections() }
+        val bridge = AndroidBridge()
+        webView.addJavascriptInterface(bridge, "AndroidBridge")
+        webView.addJavascriptInterface(bridge, "Android")
+        webView.loadUrl("file:///android_asset/index.html")
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        mainHandler.removeCallbacksAndMessages(null)
-        destroyHiddenScraper()
-        scope.cancel()
+        syncExecutor.shutdownNow()
+        httpExecutor.shutdownNow()
+        webView.destroy()
     }
 
-    private fun isActivityAlive(): Boolean = !isFinishing && !isDestroyed
-
-    private fun cancelActiveProbeRunnables() {
-        for (r in activeProbeRunnables) {
-            mainHandler.removeCallbacks(r)
-        }
-        activeProbeRunnables.clear()
-    }
-
-    private fun destroyHiddenScraper() {
-        webProbeToken++
-        cancelActiveProbeRunnables()
-        val wv = hiddenScraper
-        hiddenScraper = null
-        isProbingTomorrow = false
-        if (wv != null) {
-            runCatching {
-                wv.webViewClient = WebViewClient()
-                wv.stopLoading()
-                wv.onPause()
-                (wv.parent as? ViewGroup)?.removeView(wv)
-            }
-            // ALWAYS defer wv.destroy() to next looper tick so we NEVER destroy synchronously inside a WebView callback!
-            mainHandler.post {
-                runCatching { wv.destroy() }
-            }
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (this::webView.isInitialized && webView.canGoBack()) {
+            webView.goBack()
+        } else {
+            super.onBackPressed()
         }
     }
 
-    private fun checkNewDayOrAutoSync() {
-        val realToday = ShipRepository.getVnDateKey(0)
-        val nowMs = System.currentTimeMillis()
-        if (realToday != currentTodayKey) {
-            onClockOrTimezoneChanged()
-            return
-        }
-        val intervalMs = ParserConfig.current.autoSyncMinutes.toLong() * 60L * 1000L
-        if (!isSyncing && lastSyncMillis > 0L && (nowMs - lastSyncMillis) >= intervalMs) {
-            triggerSync()
-        }
-    }
-
-    private fun dp(v: Int): Int {
-        if (densityCache == 0f) densityCache = resources.displayMetrics.density
-        return (v * densityCache + 0.5f).toInt()
-    }
-
-    private fun bgBox(fill: Int, stroke: Int = Color.TRANSPARENT, strokeDp: Int = 1, radiusDp: Int = 12) =
-        GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(radiusDp).toFloat()
-            setColor(fill)
-            if (stroke != Color.TRANSPARENT) setStroke(dp(strokeDp), stroke)
-        }
-
-    private fun mlp(bottom: Int = 0) =
-        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = dp(bottom)
-        }
-
-    private fun hideKeyboard() {
-        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-        imm?.hideSoftInputFromWindow(searchInput.windowToken, 0)
-        searchInput.clearFocus()
-    }
-
-    private fun updateSyncButtonAppearance(state: Int) {
-        syncUiState = state
-        when (state) {
-            SYNC_LOADING -> {
-                syncBtn.isEnabled = false
-                syncBtn.text = "⟳ Đang tải..."
-                syncBtn.background = bgBox(colSyncing, radiusDp = 10)
-            }
-            SYNC_SUCCESS -> {
-                syncBtn.isEnabled = true
-                syncBtn.text = "✓ Đã đồng bộ"
-                syncBtn.background = bgBox(colSynced, radiusDp = 10)
-            }
-            SYNC_ERROR -> {
-                syncBtn.isEnabled = true
-                syncBtn.text = "↻ Thử lại"
-                syncBtn.background = bgBox(colError, radiusDp = 10)
-            }
-            else -> {
-                syncBtn.isEnabled = true
-                syncBtn.text = "↻ Đồng bộ"
-                syncBtn.background = bgBox(colBlueBtn, radiusDp = 10)
-            }
-        }
-    }
-
-    private fun buildUi() {
-        rootFrame = FrameLayout(this)
-        hiddenWebHost = FrameLayout(this).apply {
-            isClickable = false
-            isFocusable = false
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        }
-        rootLayout = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            isClickable = true
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-        }
-        rootFrame.addView(
-            hiddenWebHost,
-            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, dp(640))
-        )
-        rootFrame.addView(
-            rootLayout,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
-        )
-
-        // 1. OTA Banner
-        otaBanner = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(8), dp(10), dp(8))
-            background = bgBox(colBlueBtn, radiusDp = 12)
-            visibility = View.GONE
-        }
-        otaBannerTv = TextView(this).apply {
-            setTextColor(Color.WHITE)
-            textSize = 12f
-            setTypeface(null, Typeface.BOLD)
-            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
-        }
-        val otaBtn = Button(this).apply {
-            text = "Cập nhật"
-            isAllCaps = false
-            textSize = 11f
-            setTextColor(Color.parseColor("#0369A1"))
-            background = bgBox(Color.WHITE, radiusDp = 8)
-            setPadding(dp(10), dp(3), dp(10), dp(3))
-            minHeight = 0; minimumHeight = dp(28)
-            setOnClickListener { showSettingsDialog() }
-        }
-        otaBanner.addView(otaBannerTv)
-        otaBanner.addView(otaBtn)
-        rootLayout.addView(otaBanner, mlp(8))
-
-        // 2. Clean Header Card
-        headerCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(11), dp(7), dp(11), dp(7))
-        }
-        val topRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        titleTv = TextView(this).apply {
-            text = "Lịch Tàu TP.HCM"
-            textSize = 17f
-            setTypeface(null, Typeface.BOLD)
-            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
-        }
-        themeBtn = iconBtn("☀️") { toggleTheme() }
-        settingsBtn = iconBtn("⚙️") { showSettingsDialog() }
-        syncBtn = Button(this).apply {
-            text = "↻ Đồng bộ"
-            isAllCaps = false
-            textSize = 12f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            background = bgBox(colBlueBtn, radiusDp = 10)
-            setPadding(dp(11), 0, dp(11), 0)
-            minWidth = 0; minimumWidth = 0
-            layoutParams = LinearLayout.LayoutParams(-2, dp(36)).apply { leftMargin = dp(6) }
-            setOnClickListener {
-                tomorrowWebProbedDate = ""
-                triggerSync()
-            }
-        }
-        topRow.addView(titleTv); topRow.addView(themeBtn); topRow.addView(settingsBtn); topRow.addView(syncBtn)
-        headerCard.addView(topRow)
-
-        dividerView = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(-1, dp(1)).apply { topMargin = dp(6); bottomMargin = dp(5) }
-        }
-        headerCard.addView(dividerView)
-
-        val metaRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        updatedTv = TextView(this).apply { text = "Cập nhật: --"; textSize = 11f; maxLines = 1; layoutParams = LinearLayout.LayoutParams(0, -2, 1f) }
-        sourceStatsTv = TextView(this).apply { text = "Cảng vụ: 0 lượt"; textSize = 11f; maxLines = 1; gravity = Gravity.END }
-        metaRow.addView(updatedTv); metaRow.addView(sourceStatsTv)
-        headerCard.addView(metaRow)
-        rootLayout.addView(headerCard, mlp(6))
-
-        // 3. Date Tabs: Hôm nay & Ngày mai
-        val dateRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        btnToday = makeDateTabBtn {
-            selectedDateKey = currentTodayKey
-            ensureActiveTypeHasShipsForDate(selectedDateKey)
-            renderShips()
-        }
-        btnTomorrow = makeDateTabBtn {
-            val tomKey = ShipRepository.getVnDateKey(1)
-            selectedDateKey = tomKey
-            ensureActiveTypeHasShipsForDate(selectedDateKey)
-            renderShips()
-            if (!isSyncing && !isSyncingTomorrow && !isProbingTomorrow) {
-                val hasCvTom = cachedShips.any { it.optString("dateKey") == tomKey }
-                if (!hasCvTom && tomorrowWebProbedDate != tomKey) {
-                    probeTomorrowViaWebView(tomKey)
-                }
-            }
-        }
-        dateRow.addView(btnToday, LinearLayout.LayoutParams(0, dp(34), 1f).apply { rightMargin = dp(3) })
-        dateRow.addView(btnTomorrow, LinearLayout.LayoutParams(0, dp(34), 1f).apply { leftMargin = dp(3) })
-        rootLayout.addView(dateRow, mlp(6))
-
-        // 4. Optional Announcement & Error Banners
-        announcementCard = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), dp(7), dp(10), dp(7))
-            background = bgBox(Color.parseColor("#0F2942"), colAccent, 1, 10)
-            visibility = View.GONE
-        }
-        announcementTv = TextView(this).apply {
-            setTextColor(Color.parseColor("#E0F2FE"))
-            textSize = 12f
-            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
-        }
-        announcementCard.addView(announcementTv)
-        rootLayout.addView(announcementCard, mlp(8))
-
-        errorCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(10), dp(7), dp(10), dp(7))
-            background = bgBox(Color.parseColor("#2B1F0A"), Color.parseColor("#B45309"), 1, 10)
-            visibility = View.GONE
-        }
-        errorTv = TextView(this).apply { setTextColor(Color.parseColor("#FCD34D")); textSize = 11f }
-        errorCard.addView(errorTv)
-        rootLayout.addView(errorCard, mlp(8))
-
-        // 5. Ultra-compact single-row 3 Movement Tabs: Cập cảng | Rời cảng | Dời cảng (34dp height)
-        val statsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        statsRow.addView(buildStatChip("in", "Cập cảng", colIn), chipLp(0, 3))
-        statsRow.addView(buildStatChip("out", "Rời cảng", colOut), chipLp(3, 3))
-        statsRow.addView(buildStatChip("move", "Dời cảng", colMove), chipLp(3, 0))
-        rootLayout.addView(statsRow, mlp(6))
-
-        // 6. Full-width Optimized Search Bar
-        searchBarBox = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), dp(2), dp(4), dp(2))
-        }
-        searchInput = EditText(this).apply {
-            hint = "Nhập tên tàu..."
-            textSize = 13f
-            isSingleLine = true
-            imeOptions = EditorInfo.IME_ACTION_SEARCH
-            background = null
-            setPadding(dp(2), dp(6), dp(6), dp(6))
-            layoutParams = LinearLayout.LayoutParams(0, dp(34), 1f)
-            setOnEditorActionListener { _, actionId, _ ->
-                if (actionId == EditorInfo.IME_ACTION_SEARCH) {
-                    applySearchNow(hideIme = true)
-                    true
+    private fun applyStatusBarStyle(isDark: Boolean) {
+        try {
+            window.statusBarColor = if (isDark) Color.parseColor("#0b1120") else Color.parseColor("#f1f5f9")
+            window.navigationBarColor = if (isDark) Color.parseColor("#0b1120") else Color.parseColor("#f1f5f9")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                @Suppress("DEPRECATION")
+                val flags = window.decorView.systemUiVisibility
+                @Suppress("DEPRECATION")
+                window.decorView.systemUiVisibility = if (isDark) {
+                    flags and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
                 } else {
-                    false
+                    flags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
                 }
             }
-            addTextChangedListener(object : TextWatcher {
-                override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
-                override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {
-                    val raw = s?.toString()?.trim() ?: ""
-                    clearSearchBtn.visibility = if (raw.isNotEmpty()) View.VISIBLE else View.GONE
-                    searchQueryNorm = ShipRepository.stripVietnameseDiacritics(raw)
-                    mainHandler.removeCallbacks(searchDebounce)
-                    mainHandler.postDelayed(searchDebounce, 120)
-                }
-                override fun afterTextChanged(s: Editable?) {}
-            })
-        }
-        clearSearchBtn = Button(this).apply {
-            text = "✕"
-            textSize = 13f
-            background = null
-            setPadding(0, 0, 0, 0)
-            minWidth = 0; minimumWidth = 0
-            visibility = View.GONE
-            layoutParams = LinearLayout.LayoutParams(dp(30), dp(32))
-            setOnClickListener {
-                searchInput.setText("")
-                searchQueryNorm = ""
-                renderShips()
-            }
-        }
-        searchBtn = Button(this).apply {
-            text = "🔍 Tìm"
-            isAllCaps = false
-            textSize = 12f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            background = bgBox(colBlueBtn, radiusDp = 9)
-            setPadding(dp(11), 0, dp(11), 0)
-            minWidth = 0; minimumWidth = 0
-            layoutParams = LinearLayout.LayoutParams(-2, dp(30)).apply { leftMargin = dp(4) }
-            setOnClickListener { applySearchNow(hideIme = true) }
-        }
-        searchBarBox.addView(searchInput)
-        searchBarBox.addView(clearSearchBtn)
-        searchBarBox.addView(searchBtn)
-        rootLayout.addView(searchBarBox, mlp(6))
-
-        // 7. Recycled ListView
-        shipAdapter = ShipAdapter()
-        shipListView = ListView(this).apply {
-            divider = null
-            dividerHeight = dp(7)
-            isVerticalScrollBarEnabled = false
-            overScrollMode = View.OVER_SCROLL_NEVER
-            adapter = shipAdapter
-            setOnItemClickListener { _, _, position, _ ->
-                showDetailDialog(shipAdapter.getItem(position))
-            }
-            layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
-        }
-        rootLayout.addView(shipListView)
-
-        emptyTv = TextView(this).apply {
-            textSize = 13f
-            gravity = Gravity.CENTER
-            setPadding(dp(16), dp(28), dp(16), dp(28))
-            visibility = View.GONE
-            layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
-        }
-        rootLayout.addView(emptyTv)
-    }
-
-    private fun applySearchNow(hideIme: Boolean) {
-        mainHandler.removeCallbacks(searchDebounce)
-        val raw = searchInput.text?.toString()?.trim() ?: ""
-        searchQueryNorm = ShipRepository.stripVietnameseDiacritics(raw)
-        renderShips()
-        if (hideIme) hideKeyboard()
-    }
-
-    private fun makeDateTabBtn(onClick: () -> Unit) = Button(this).apply {
-        isAllCaps = false
-        textSize = 12f
-        maxLines = 1
-        gravity = Gravity.CENTER
-        setTypeface(null, Typeface.BOLD)
-        setPadding(dp(6), 0, dp(6), 0)
-        minWidth = 0; minimumWidth = 0
-        setOnClickListener { onClick() }
-    }
-
-    private fun iconBtn(txt: String, onClick: () -> Unit) = Button(this).apply {
-        text = txt; textSize = 14f; setPadding(0, 0, 0, 0); minWidth = 0; minimumWidth = 0
-        layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply { leftMargin = dp(5) }
-        setOnClickListener { onClick() }
-    }
-
-    private fun chipLp(left: Int, right: Int) =
-        LinearLayout.LayoutParams(0, dp(34), 1f).apply { leftMargin = dp(left); rightMargin = dp(right) }
-
-    private fun buildStatChip(key: String, label: String, color: Int): LinearLayout {
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(dp(6), 0, dp(6), 0)
-            setOnClickListener {
-                if (activeType != key) {
-                    activeType = key
-                    updateStatStyles()
-                    renderShips()
-                }
-            }
-        }
-        val dot = View(this).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(color)
-            }
-            layoutParams = LinearLayout.LayoutParams(dp(6), dp(6)).apply { rightMargin = dp(4) }
-        }
-        val tTv = TextView(this).apply {
-            text = label
-            textSize = 11.5f
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(color)
-        }
-        val numTv = TextView(this).apply {
-            text = "0"
-            textSize = 11.5f
-            maxLines = 1
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(color)
-            setPadding(dp(5), dp(1), dp(5), dp(1))
-            layoutParams = LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(4) }
-        }
-
-        card.addView(dot)
-        card.addView(tTv)
-        card.addView(numTv)
-        statCards[key] = card
-        statLabels[key] = tTv
-        statNums[key] = numTv
-        statDots[key] = dot
-        return card
-    }
-
-    private fun toggleTheme() {
-        isLight = !isLight
-        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(K_LIGHT, isLight).apply()
-        applyTheme()
-        shipAdapter.notifyDataSetChanged()
-    }
-
-    private fun applyTheme() {
-        window.statusBarColor = colBg
-        window.navigationBarColor = colBg
-        val insetsCtrl = WindowCompat.getInsetsController(window, window.decorView)
-        insetsCtrl.isAppearanceLightStatusBars = isLight
-        insetsCtrl.isAppearanceLightNavigationBars = isLight
-
-        rootLayout.setBackgroundColor(colBg)
-        headerCard.background = bgBox(colCard, colBorder, 1, 14)
-        titleTv.setTextColor(colText)
-        dividerView.setBackgroundColor(colBorder)
-        updatedTv.setTextColor(colMuted)
-        sourceStatsTv.setTextColor(colMuted)
-        emptyTv.setTextColor(colMuted)
-
-        val iconFill = Color.parseColor(if (isLight) "#E2E8F0" else "#24324A")
-        themeBtn.background = bgBox(iconFill, radiusDp = 10)
-        themeBtn.text = if (isLight) "🌙" else "☀️"
-        settingsBtn.background = bgBox(iconFill, radiusDp = 10)
-        updateSyncButtonAppearance(syncUiState)
-
-        searchBarBox.background = bgBox(colCard, colBorder, 1, 11)
-        searchInput.setTextColor(colText)
-        searchInput.setHintTextColor(colMuted)
-        clearSearchBtn.setTextColor(colMuted)
-
-        updateStatStyles()
-        updateDateTabs(cachedShips)
-    }
-
-    private fun updateStatStyles() {
-        val badgeIdleBg = Color.parseColor(if (isLight) "#E2E8F0" else "#1E293B")
-        for ((k, card) in statCards) {
-            val on = k == activeType
-            val accent = when (k) {
-                "out" -> colOut
-                "move" -> colMove
-                else -> colIn
-            }
-            if (on) {
-                val tintAlpha = if (isLight) 26 else 40
-                val tintedBg = Color.argb(tintAlpha, Color.red(accent), Color.green(accent), Color.blue(accent))
-                val badgeOnBg = Color.argb(if (isLight) 38 else 56, Color.red(accent), Color.green(accent), Color.blue(accent))
-                card.background = bgBox(tintedBg, accent, 2, 10)
-                statLabels[k]?.setTextColor(accent)
-                statNums[k]?.apply {
-                    setTextColor(accent)
-                    background = bgBox(badgeOnBg, radiusDp = 8)
-                }
-                statDots[k]?.alpha = 1f
-            } else {
-                val subtleStroke = Color.argb(if (isLight) 70 else 80, Color.red(accent), Color.green(accent), Color.blue(accent))
-                card.background = bgBox(colCard, subtleStroke, 1, 10)
-                statLabels[k]?.setTextColor(colText)
-                statNums[k]?.apply {
-                    setTextColor(colText)
-                    background = bgBox(badgeIdleBg, radiusDp = 8)
-                }
-                statDots[k]?.alpha = 0.9f
-            }
+        } catch (_: Exception) {
         }
     }
 
-    private fun loadCache() {
-        val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        // Clean up any legacy cache keys on upgrade
-        val ed = prefs.edit()
-        for (v in 1..26) ed.remove("ship_cache_v$v")
-        for (hv in 1..4) ed.remove("ship_time_hist_v$hv")
-        ed.apply()
-
-        val raw = prefs.getString(K_CACHE, null)
-        if (!raw.isNullOrBlank()) {
-            runCatching {
-                lastSavedCacheStr = raw
-                stateJson = JSONObject(raw)
-                val beforeLen = stateJson.optJSONArray("ships")?.length() ?: 0
-                purgeYesterdayFromState(persistToDisk = false)
-                val afterLen = stateJson.optJSONArray("ships")?.length() ?: 0
-                if (afterLen != beforeLen) {
-                    purgeYesterdayFromState(persistToDisk = true)
-                }
-            }
+    private fun openInBrowser(url: String) {
+        try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(intent)
+        } catch (_: Exception) {
         }
     }
 
-    private fun isShipAllowedNow(s: JSONObject, todayKey: String, tomorrowKey: String): Boolean {
-        if (!s.optBoolean("fromCangVu", true)) return false
-        val dk = s.optString("dateKey")
-        return (dk == todayKey || dk == tomorrowKey) && dk >= todayKey
-    }
-
-    private fun purgeYesterdayFromState(persistToDisk: Boolean = true) {
-        val todayKey = currentTodayKey
-        val tomorrowKey = ShipRepository.getVnDateKey(1)
-        val arr = stateJson.optJSONArray("ships")
-        val kept = JSONArray()
-        if (arr != null) {
-            for (i in 0 until arr.length()) {
-                val s = arr.optJSONObject(i) ?: continue
-                if (isShipAllowedNow(s, todayKey, tomorrowKey)) {
-                    kept.put(s)
-                }
-            }
-        }
-        stateJson.put("ships", kept)
-        if (persistToDisk) {
-            val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            val histRaw = prefs.getString(K_TIME_HIST, null)
-            val cleanedHist = JSONObject()
-            if (!histRaw.isNullOrBlank()) {
-                runCatching {
-                    val oldH = JSONObject(histRaw)
-                    val allowedDates = setOf(todayKey, tomorrowKey)
-                    val allowedPrefixes = listOf("$todayKey|", "$tomorrowKey|")
-                    val ks = oldH.keys()
-                    while (ks.hasNext()) {
-                        val k = ks.next()
-                        val rec = oldH.optJSONObject(k) ?: continue
-                        val keepByPrefix = allowedPrefixes.any { k.startsWith(it) }
-                        val keepByXday = k.startsWith("xday|") && (
-                            allowedDates.contains(rec.optString("lastDateKey")) ||
-                                allowedDates.contains(rec.optString("newDateKey"))
-                            )
-                        if (keepByPrefix || keepByXday) {
-                            cleanedHist.put(k, rec)
-                        }
-                    }
-                }
-            }
-            val cacheStr = stateJson.toString()
-            val histStr = cleanedHist.toString()
-            if (cacheStr != lastSavedCacheStr || histStr != lastSavedHistStr) {
-                val ed = prefs.edit()
-                if (cacheStr != lastSavedCacheStr) {
-                    ed.putString(K_CACHE, cacheStr)
-                    lastSavedCacheStr = cacheStr
-                }
-                if (histStr != lastSavedHistStr) {
-                    ed.putString(K_TIME_HIST, histStr)
-                    lastSavedHistStr = histStr
-                }
-                ed.apply()
-            }
-        }
-        rebuildShipListFromState()
-    }
-
-    private fun rebuildShipListFromState() {
-        val todayKey = currentTodayKey
-        val tomorrowKey = ShipRepository.getVnDateKey(1)
-        val list = mutableListOf<JSONObject>()
-        val nMap = HashMap<JSONObject, String>()
-        val cMap = HashMap<JSONObject, String>()
-        val arr = stateJson.optJSONArray("ships")
-        if (arr != null) {
-            for (i in 0 until arr.length()) {
-                val s = arr.optJSONObject(i) ?: continue
-                if (!isShipAllowedNow(s, todayKey, tomorrowKey)) continue
-                list.add(s)
-                val cleanNorm = ShipRepository.stripVietnameseDiacritics(s.optString("name")).trim()
-                val compact = cleanNorm.replace(" ", "").replace("-", "")
-                nMap[s] = cleanNorm
-                cMap[s] = compact
-            }
-        }
-        cachedShips = list
-        nameIndexMap = nMap
-        nameCompactMap = cMap
-    }
-
-    private fun refreshAnnouncementBanner() {
-        val note = ParserConfig.current.announcement
-        if (note.isNotBlank()) {
-            announcementTv.text = "📢 $note"
-            announcementCard.visibility = View.VISIBLE
+    private fun sendJsCallback(fnName: String, arg1: String?, jsonPayload: String) {
+        val b64 = Base64.encodeToString(jsonPayload.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        val js = if (arg1 != null) {
+            val safeArg = JSONObject.quote(arg1)
+            "if(window.$fnName){window.$fnName($safeArg,'$b64');}"
         } else {
-            announcementCard.visibility = View.GONE
+            "if(window.$fnName){window.$fnName('$b64');}"
+        }
+        runOnUiThread {
+            if (this::webView.isInitialized) {
+                webView.evaluateJavascript(js, null)
+            }
         }
     }
 
-    private fun applyTimeChangeTracking(data: JSONObject) {
-        val arr = data.optJSONArray("ships") ?: return
-        val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val todayKey = currentTodayKey
-        val tomorrowKey = ShipRepository.getVnDateKey(1)
-        val allowedDates = setOf(todayKey, tomorrowKey)
-        val allowedPrefixes = listOf("$todayKey|", "$tomorrowKey|")
+    // =========================================================================
+    // JavascriptInterface Bridge
+    // =========================================================================
+    inner class AndroidBridge {
 
-        val histRaw = prefs.getString(K_TIME_HIST, null)
-        val oldHist = runCatching { if (!histRaw.isNullOrBlank()) JSONObject(histRaw) else JSONObject() }.getOrDefault(JSONObject())
-        val newHist = JSONObject()
-
-        val oldKeys = oldHist.keys()
-        while (oldKeys.hasNext()) {
-            val k = oldKeys.next()
-            val rec = oldHist.optJSONObject(k) ?: continue
-            val keepByPrefix = allowedPrefixes.any { k.startsWith(it) }
-            val keepByXday = k.startsWith("xday|") && (
-                allowedDates.contains(rec.optString("lastDateKey")) ||
-                    allowedDates.contains(rec.optString("newDateKey"))
-                )
-            if (keepByPrefix || keepByXday) {
-                newHist.put(k, rec)
-            }
-        }
-
-        val presentDayKeys = HashSet<String>()
-        for (i in 0 until arr.length()) {
-            val s = arr.optJSONObject(i) ?: continue
-            val dk = s.optString("dateKey")
-            val tp = s.optString("type", "in")
-            val cn = s.optString("canonKey").ifBlank { ShipRepository.canonicalShipKey(s.optString("name")) }
-            if (dk.isNotBlank() && cn.isNotBlank()) {
-                presentDayKeys.add("$dk|$tp|$cn")
-            }
-        }
-
-        for (i in 0 until arr.length()) {
-            val ship = arr.optJSONObject(i) ?: continue
-            if (ship.optBoolean("isCancelled", false)) continue
-
-            val dateKey = ship.optString("dateKey")
-            val type = ship.optString("type", "in")
-            val canon = ship.optString("canonKey").ifBlank { ShipRepository.canonicalShipKey(ship.optString("name")) }
-            val curTime = ship.optString("time").trim()
-            val curRoute = ship.optString("route").trim()
-            if (dateKey.isBlank() || canon.isBlank() || curTime.isBlank()) continue
-
-            val dayKey = "$dateKey|$type|$canon"
-            val xdayKey = "xday|$type|$canon"
-            val prevRec = newHist.optJSONObject(dayKey)
-            val prevXRec = newHist.optJSONObject(xdayKey)
-            if (curTime == "00:00" && prevRec == null && !ship.optBoolean("isRescheduled", false)) continue
-
-            var oldTimeVal = ship.optString("oldTime").trim()
-            var oldDateVal = ship.optString("oldDateKey").trim()
-            var newDateVal = ship.optString("newDateKey").trim()
-            var changed = ship.optBoolean("isRescheduled", false)
-
-            if (prevRec != null) {
-                val prevTime = prevRec.optString("lastTime", "").trim()
-                val prevRoute = prevRec.optString("route", "").trim()
-                val wasChanged = prevRec.optBoolean("changed", false)
-                val storedOldTime = prevRec.optString("oldTime", "").trim()
-                val storedOldDate = prevRec.optString("oldDateKey", "").trim()
-                val storedNewDate = prevRec.optString("newDateKey", "").trim()
-                val sameBerth = ShipRepository.areRoutesCompatible(prevRoute, curRoute)
-
-                if (sameBerth) {
-                    if (prevTime.isNotBlank() && prevTime != curTime) {
-                        changed = true
-                        oldTimeVal = storedOldTime.ifBlank { prevTime }
-                        if (oldDateVal.isBlank()) oldDateVal = storedOldDate.ifBlank { dateKey }
-                        newDateVal = ""
-                    } else if (wasChanged || changed) {
-                        changed = true
-                        if (oldTimeVal.isBlank()) oldTimeVal = storedOldTime
-                        if (oldDateVal.isBlank()) oldDateVal = storedOldDate
-                        if (newDateVal.isBlank()) newDateVal = storedNewDate
-                    }
-                }
-                // If berth changed completely (e.g. SITV -> TAN.T.2), it is a separate port call, NOT a reschedule!
-            } else if (prevXRec != null && !changed) {
-                // Cross-day reschedule ONLY when:
-                // 1) Ship disappeared from prevDate and now appears on dateKey (prevDate != dateKey)
-                // 2) Same berth/terminal (prevents SITV on 16/12 triggering false reschedule for TAN.T.2 on 17/12!)
-                // 3) Previous time was afternoon/evening (>= 12:00) moving to next day (not a 01:00 ship already berthed!)
-                val prevDate = prevXRec.optString("lastDateKey", "").trim()
-                val prevTime = prevXRec.optString("lastTime", "").trim()
-                val prevRoute = prevXRec.optString("route", "").trim()
-                val prevPresentNow = prevDate.isNotBlank() && presentDayKeys.contains("$prevDate|$type|$canon")
-                val sameBerth = ShipRepository.areRoutesCompatible(prevRoute, curRoute)
-                val prevMin = ShipRepository.extractSortMinutes(prevTime)
-                val curMin = ShipRepository.extractSortMinutes(curTime)
-                val circularShift = if (prevMin in 0..1439 && curMin in 0..1439) {
-                    val d = kotlin.math.abs(prevMin - curMin)
-                    minOf(d, 1440 - d)
-                } else 9999
-                val plausibleRollover = (prevDate < dateKey && prevMin in 1080..1439 && curMin in 0..360 && circularShift <= 360) ||
-                    (prevDate > dateKey && prevMin in 0..360 && curMin in 1080..1439 && circularShift <= 360)
-
-                if (prevDate.isNotBlank() && prevDate != dateKey && !prevPresentNow &&
-                    prevTime.isNotBlank() && sameBerth && plausibleRollover
-                ) {
-                    changed = true
-                    oldTimeVal = prevXRec.optString("oldTime").trim().ifBlank { prevTime }
-                    oldDateVal = prevXRec.optString("oldDateKey").trim().ifBlank { prevDate }
-                    newDateVal = dateKey
-                }
-            }
-
-            if (changed) {
-                val span = ShipRepository.resolveRescheduleDates(
-                    baseDateKey = dateKey,
-                    oldTime = oldTimeVal,
-                    newTime = curTime,
-                    explicitOldDateKey = oldDateVal,
-                    explicitNewDateKey = newDateVal
-                )
-                ship.put("isRescheduled", true)
-                if (oldTimeVal.isNotBlank()) ship.put("oldTime", oldTimeVal)
-                ship.put("oldDateKey", span.oldDateKey)
-                ship.put("newDateKey", span.newDateKey)
-                ship.put("isCrossDay", span.isCrossDay)
-
-                val rec = JSONObject().apply {
-                    put("lastDateKey", dateKey)
-                    put("lastTime", curTime)
-                    put("route", curRoute)
-                    put("oldTime", oldTimeVal)
-                    put("oldDateKey", span.oldDateKey)
-                    put("newDateKey", span.newDateKey)
-                    put("changed", true)
-                }
-                newHist.put(dayKey, rec)
-                newHist.put(xdayKey, JSONObject(rec.toString()))
-            } else {
-                val rec = JSONObject().apply {
-                    put("lastDateKey", dateKey)
-                    put("lastTime", curTime)
-                    put("route", curRoute)
-                    put("oldTime", "")
-                    put("oldDateKey", dateKey)
-                    put("newDateKey", dateKey)
-                    put("changed", false)
-                }
-                newHist.put(dayKey, rec)
-                if (!presentDayKeys.contains("$todayKey|$type|$canon") || dateKey == todayKey) {
-                    newHist.put(xdayKey, JSONObject(rec.toString()))
-                }
-            }
-        }
-
-        val newHistStr = newHist.toString()
-        if (newHistStr != lastSavedHistStr) {
-            prefs.edit().putString(K_TIME_HIST, newHistStr).apply()
-            lastSavedHistStr = newHistStr
-        }
-    }
-
-    private fun triggerSync() {
-        if (isSyncing) return
-        destroyHiddenScraper()
-        currentTodayKey = ShipRepository.getVnDateKey(0)
-        val todayKeySnap = currentTodayKey
-        val tomKeySnap = ShipRepository.getVnDateKey(1)
-        if (selectedDateKey != todayKeySnap && selectedDateKey != tomKeySnap) {
-            selectedDateKey = todayKeySnap
-        }
-
-        val mySyncToken = ++syncSessionToken
-        isSyncing = true
-        isSyncingTomorrow = false
-        updateSyncButtonAppearance(SYNC_LOADING)
-        val repo = getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(K_REPO, DEFAULT_REPO) ?: DEFAULT_REPO
-
-        // Snapshot existing cached Tomorrow ships so Today's instant Phase-1 render never flickers Tomorrow to (0)
-        val cachedTomorrowSnapshot = cachedShips
-            .filter { it.optString("dateKey") == tomKeySnap }
-            .map { JSONObject(it.toString()) }
-
-        // Battery-friendly throttled hot-rule check (max once every 30 min automatically)
-        if (ParserConfig.shouldAutoRefresh(this)) {
-            scope.launch(Dispatchers.IO) {
-                val ruleRes = ParserConfig.refreshFromRemote(this@MainActivity, repo)
-                mainHandler.post {
-                    if (!isActivityAlive()) return@post
-                    refreshAnnouncementBanner()
-                    if (ruleRes.updated) {
-                        Toast.makeText(
-                            this@MainActivity,
-                            "Đã cập nhật bộ lọc mới (${ruleRes.version})",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                }
-            }
-        }
-
-        scope.launch(Dispatchers.IO) {
-            // ===== PHASE 1: PRIORITY TODAY SYNC (1 fast HTTP GET -> render Today immediately!) =====
-            val bundle = try {
-                ShipRepository.fetchTodayPriority(todayKeySnap, tomKeySnap)
-            } catch (e: Throwable) {
-                ShipRepository.TodaySyncBundle(
-                    todayKey = todayKeySnap,
-                    tomorrowKey = tomKeySnap,
-                    todayShips = emptyList(),
-                    earlyTomorrowShips = emptyList(),
-                    pageConfirmedTomorrow = false,
-                    activeUrl = ShipRepository.URL_CANGVU,
-                    activeHtml = "",
-                    activeDoc = null,
-                    errorMessage = e.message ?: "Lỗi kết nối mạng"
-                )
-            }
-
-            val phase1Tomorrow = if (bundle.pageConfirmedTomorrow && bundle.earlyTomorrowShips.isNotEmpty()) {
-                bundle.earlyTomorrowShips
-            } else {
-                cachedTomorrowSnapshot
-            }
-            val phase1Payload = ShipRepository.buildSyncPayload(
-                todayKey = todayKeySnap,
-                tomorrowKey = tomKeySnap,
-                shipsList = bundle.todayShips + phase1Tomorrow,
-                errorMessage = bundle.errorMessage
-            )
-            runCatching { applyTimeChangeTracking(phase1Payload) }
-
-            val needsPhase2Tomorrow = bundle.errorMessage == null &&
-                !bundle.pageConfirmedTomorrow &&
-                bundle.activeDoc != null
-
-            mainHandler.post {
-                if (!isActivityAlive() || syncSessionToken != mySyncToken) return@post
-                lastSyncMillis = System.currentTimeMillis()
-                isSyncing = false
-                isSyncingTomorrow = needsPhase2Tomorrow
-                applySyncResult(phase1Payload)
-                scheduleNextAutoSync()
-
-                val hasToday = bundle.todayShips.isNotEmpty()
-                updateSyncButtonAppearance(if (hasToday || cachedShips.isNotEmpty()) SYNC_SUCCESS else SYNC_ERROR)
-
-                if (!hasToday && bundle.errorMessage == null) {
-                    scrapeCangVuBg(phase1Payload)
-                } else if (!needsPhase2Tomorrow) {
-                    val hasCvTom = cachedShips.any { it.optString("dateKey") == tomKeySnap }
-                    if (selectedDateKey == tomKeySnap && !hasCvTom && !isProbingTomorrow && tomorrowWebProbedDate != tomKeySnap) {
-                        probeTomorrowViaWebView(tomKeySnap)
-                    }
-                }
-            }
-
-            // ===== PHASE 2: NON-BLOCKING TOMORROW SYNC (reuses Phase 1 DOM, zero extra Today GET!) =====
-            if (needsPhase2Tomorrow && syncSessionToken == mySyncToken) {
-                val tomOutcome = runCatching { ShipRepository.fetchTomorrowFromBundle(bundle) }
-                    .getOrDefault(ShipRepository.TomorrowFetchOutcome(emptyList(), confirmedFromServer = false))
-                if (syncSessionToken != mySyncToken) return@launch
-
-                val finalPayload = if (tomOutcome.ships.isNotEmpty() || tomOutcome.confirmedFromServer) {
-                    val p2 = ShipRepository.buildSyncPayload(
-                        todayKey = todayKeySnap,
-                        tomorrowKey = tomKeySnap,
-                        shipsList = bundle.todayShips + tomOutcome.ships,
-                        errorMessage = null
-                    )
-                    runCatching { applyTimeChangeTracking(p2) }
-                    p2
+        @JavascriptInterface
+        fun getAppInfo(): String {
+            val obj = JSONObject()
+            try {
+                val pInfo = packageManager.getPackageInfo(packageName, 0)
+                val vCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    pInfo.longVersionCode
                 } else {
-                    null
+                    @Suppress("DEPRECATION")
+                    pInfo.versionCode.toLong()
                 }
-
-                mainHandler.post {
-                    if (!isActivityAlive() || syncSessionToken != mySyncToken) return@post
-                    isSyncingTomorrow = false
-                    if (tomOutcome.confirmedFromServer) {
-                        tomorrowWebProbedDate = tomKeySnap
-                    }
-                    if (finalPayload != null) {
-                        applySyncResult(finalPayload)
-                        if (selectedDateKey == tomKeySnap && tomOutcome.ships.isNotEmpty()) {
-                            ensureActiveTypeHasShipsForDate(tomKeySnap)
-                            renderShips()
-                        }
-                    } else {
-                        renderShips()
-                    }
-                    val hasCvTom = cachedShips.any { it.optString("dateKey") == tomKeySnap }
-                    if (selectedDateKey == tomKeySnap && !hasCvTom && !tomOutcome.confirmedFromServer &&
-                        !isProbingTomorrow && tomorrowWebProbedDate != tomKeySnap
-                    ) {
-                        probeTomorrowViaWebView(tomKeySnap)
-                    }
-                }
+                obj.put("packageName", packageName)
+                obj.put("versionName", pInfo.versionName ?: "5.0.0")
+                obj.put("versionCode", vCode)
+            } catch (_: Exception) {
+                obj.put("packageName", packageName)
+                obj.put("versionName", "5.0.0")
+                obj.put("versionCode", 500)
             }
-        }
-    }
-
-    private fun applySyncResult(data: JSONObject) {
-        val errs = data.optJSONArray("errors")
-        if (errs != null && errs.length() > 0) {
-            val list = (0 until errs.length()).map { errs.optString(it) }
-            errorTv.text = "Lưu ý: " + list.joinToString(" | ")
-            errorCard.visibility = View.VISIBLE
-        } else {
-            errorCard.visibility = View.GONE
-        }
-        val ships = data.optJSONArray("ships")
-        if (ships != null && ships.length() > 0) {
-            stateJson = data
-            purgeYesterdayFromState(persistToDisk = true)
-        } else {
-            stateJson.put("updatedAt", data.optString("updatedAt", ShipRepository.nowVnTime()))
-            purgeYesterdayFromState(persistToDisk = true)
-        }
-        renderShips()
-    }
-
-    @SuppressLint("SetJavaScriptEnabled")
-    private fun scrapeCangVuBg(base: JSONObject) {
-        if (!isActivityAlive()) return
-        destroyHiddenScraper()
-        val myToken = ++webProbeToken
-        val baseSnapshotStr = base.toString()
-        val todayKeySnap = currentTodayKey
-        val tomKeySnap = ShipRepository.getVnDateKey(1)
-
-        val wv = runCatching {
-            WebView(this).apply {
-                settings.javaScriptEnabled = true
-                settings.domStorageEnabled = true
-                settings.loadsImagesAutomatically = false
-                settings.blockNetworkImage = true
-                settings.userAgentString = "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36"
-            }
-        }.getOrNull() ?: return
-
-        hiddenScraper = wv
-        hiddenWebHost.removeAllViews()
-        hiddenWebHost.addView(wv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, dp(640)))
-        var done = false
-
-        wv.webViewClient = object : WebViewClient() {
-            @SuppressLint("WebViewClientOnReceivedSslError")
-            override fun onReceivedSslError(v: WebView?, h: SslErrorHandler?, e: SslError?) {
-                val host = Uri.parse(e?.url ?: "").host ?: ""
-                if (host.endsWith("cangvuhanghaitphcm.gov.vn")) h?.proceed() else h?.cancel()
-            }
-
-            override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
-                if (webProbeToken == myToken) destroyHiddenScraper()
-                return true
-            }
-
-            override fun onPageFinished(v: WebView?, url: String?) {
-                if (done || webProbeToken != myToken || !isActivityAlive()) return
-                done = true
-                val r = Runnable {
-                    if (webProbeToken != myToken || !isActivityAlive()) return@Runnable
-                    val curWv = hiddenScraper ?: return@Runnable
-                    curWv.evaluateJavascript(
-                        "(function(){var t=document.querySelectorAll('table');var s='';for(var i=0;i<t.length;i++){s+=t[i].outerHTML;}return s;})()"
-                    ) { raw ->
-                        if (webProbeToken != myToken || !isActivityAlive()) return@evaluateJavascript
-                        destroyHiddenScraper()
-                        scope.launch(Dispatchers.IO) {
-                            runCatching {
-                                val html = runCatching { JSONArray("[$raw]").optString(0, "") }.getOrDefault("")
-                                val allowed = setOf(todayKeySnap, tomKeySnap)
-                                val extraCv = if (html.isNotBlank()) {
-                                    ShipRepository.parseHtmlTables(html, "Cảng vụ TP.HCM", defaultDateKey = todayKeySnap)
-                                        .filter { allowed.contains(it.optString("dateKey")) }
-                                } else emptyList()
-                                if (extraCv.isNotEmpty()) {
-                                    val merged = ShipRepository.deduplicateAndSortCangVu(extraCv)
-                                    val arr = JSONArray()
-                                    for (shipObj in merged) arr.put(shipObj)
-                                    val updated = JSONObject(baseSnapshotStr).apply {
-                                        put("rawCangVuCount", extraCv.size)
-                                        put("updatedAt", ShipRepository.nowVnTime())
-                                        put("ships", arr)
-                                    }
-                                    runCatching { applyTimeChangeTracking(updated) }
-                                    mainHandler.post {
-                                        if (isActivityAlive()) applySyncResult(updated)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                activeProbeRunnables.add(r)
-                mainHandler.postDelayed(r, 1800)
-            }
-        }
-        runCatching { wv.loadUrl(ShipRepository.URL_CANGVU_PLAN) }.onFailure { destroyHiddenScraper() }
-    }
-
-    /**
-     * Crash-proof, thread-safe on-demand JS WebView probe for Tomorrow's schedule.
-     * Runs ONLY when user opens the Tomorrow tab and HTTP returned 0 Cảng vụ tomorrow ships.
-     */
-    @SuppressLint("SetJavaScriptEnabled")
-    private fun probeTomorrowViaWebView(tomorrowKey: String) {
-        if (!isActivityAlive()) return
-        val candidates = LinkedHashSet<String>()
-        val lastActive = ShipRepository.lastCangVuActiveUrl.trim()
-        if (lastActive.startsWith("http")) candidates.add(lastActive)
-        candidates.add(ShipRepository.URL_CANGVU)
-        candidates.add(ShipRepository.URL_CANGVU_PLAN)
-        probeTomorrowUrlsSequentially(tomorrowKey, candidates.toList(), 0, visitedIframes = HashSet())
-    }
-
-    @SuppressLint("SetJavaScriptEnabled")
-    private fun probeTomorrowUrlsSequentially(
-        tomorrowKey: String,
-        urls: List<String>,
-        urlIndex: Int,
-        visitedIframes: HashSet<String>
-    ) {
-        if (!isActivityAlive() || urlIndex >= urls.size) {
-            destroyHiddenScraper()
-            if (isActivityAlive()) renderShips()
-            return
+            return obj.toString()
         }
 
-        val targetUrl = urls[urlIndex]
-        destroyHiddenScraper()
-        val myToken = ++webProbeToken
-        isProbingTomorrow = true
-        tomorrowWebProbedDate = tomorrowKey
-        renderShips()
-
-        val wv = runCatching {
-            val cm = CookieManager.getInstance()
-            cm.setAcceptCookie(true)
-            val created = WebView(this).apply {
-                settings.javaScriptEnabled = true
-                settings.domStorageEnabled = true
-                settings.loadsImagesAutomatically = false
-                settings.blockNetworkImage = true
-                settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                settings.userAgentString = "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
-            }
-            cm.setAcceptThirdPartyCookies(created, true)
-            created
-        }.getOrNull()
-
-        if (wv == null) {
-            destroyHiddenScraper()
-            renderShips()
-            return
-        }
-
-        hiddenScraper = wv
-        hiddenWebHost.removeAllViews()
-        hiddenWebHost.addView(
-            wv,
-            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, dp(640))
-        )
-
-        val todayKeySnap = currentTodayKey
-        val todayFull = ShipRepository.formatDateFull(todayKeySnap)
-        val tomFull = ShipRepository.formatDateFull(tomorrowKey)
-        val tomDash = ShipRepository.formatDateDash(tomorrowKey)
-        val tomShort = ShipRepository.formatDateShort(tomorrowKey)
-        val tomIso = tomorrowKey
-        val tomParts = tomorrowKey.split("-")
-        val tomY = tomParts.getOrElse(0) { "2026" }
-        val tomM = tomParts.getOrElse(1) { "01" }.toIntOrNull() ?: 1
-        val tomD = tomParts.getOrElse(2) { "01" }.toIntOrNull() ?: 1
-
-        var initScheduled = false
-        var formSubmitted = false
-        var postbackCompleted = false
-
-        fun postManaged(delayMs: Long, action: () -> Unit) {
-            val r = Runnable {
-                if (webProbeToken == myToken && isActivityAlive()) action()
-            }
-            activeProbeRunnables.add(r)
-            mainHandler.postDelayed(r, delayMs)
-        }
-
-        fun moveToNextUrlDeferred() {
-            // ALWAYS post asynchronously so WebView callback stack finishes before destroy()!
-            mainHandler.post {
-                if (webProbeToken != myToken || !isActivityAlive()) return@post
-                probeTomorrowUrlsSequentially(tomorrowKey, urls, urlIndex + 1, visitedIframes)
-            }
-        }
-
-        val jsSelectTomorrow = "(function(){" +
-            "function findAndSubmit(doc, win){" +
-            "if(!doc) return null;" +
-            "var inps=doc.querySelectorAll('input[type=date],input[type=text],input:not([type])');" +
-            "var bestInp=null, bestScore=0;" +
-            "for(var j=0;j<inps.length;j++){" +
-            "var el=inps[j];" +
-            "if(el.disabled) continue;" +
-            "var tp=(el.type||'text').toLowerCase();" +
-            "if(tp==='hidden'||tp==='submit'||tp==='button'||tp==='image'||tp==='checkbox'||tp==='radio'||tp==='password') continue;" +
-            "var v=(el.value||'').trim();" +
-            "var nm=((el.id||'')+' '+(el.name||'')+' '+(el.className||'')).toLowerCase();" +
-            "var sc=0;" +
-            "if(tp==='date') sc+=14;" +
-            "if(v.indexOf('$todayFull')>=0||v.indexOf('$tomFull')>=0) sc+=22;" +
-            "else if(/^\\d{1,2}[\\/\\-]\\d{1,2}[\\/\\-]\\d{4}$/.test(v)) sc+=16;" +
-            "if(nm.indexOf('ngay')>=0||nm.indexOf('date')>=0||nm.indexOf('day')>=0||nm.indexOf('time')>=0) sc+=8;" +
-            "var par=el.parentElement;" +
-            "for(var p=0;p<3&&par;p++){var pt=(par.innerText||'').toLowerCase();if(pt.length<200&&(pt.indexOf('ngày:')>=0||pt.indexOf('ngày ')>=0)){sc+=8;break;}par=par.parentElement;}" +
-            "if(nm.indexOf('key')>=0||nm.indexOf('searchbox')>=0||nm.indexOf('timkiem')>=0) sc-=14;" +
-            "if(sc>bestScore){bestScore=sc;bestInp=el;}}" +
-            "if(bestInp && bestScore>=6){" +
-            "bestInp.removeAttribute('readonly');" +
-            "var newVal=(bestInp.type==='date')?'$tomIso':((bestInp.value||'').indexOf('-')>=0?'$tomDash':'$tomFull');" +
-            "bestInp.focus();" +
-            "bestInp.value=newVal;" +
-            "bestInp.defaultValue=newVal;" +
-            "bestInp.setAttribute('value',newVal);" +
-            "try{if(win&&win.jQuery){var jq=win.jQuery(bestInp);if(jq.datepicker){try{jq.datepicker('setDate',newVal);}catch(e1){}}jq.val(newVal).trigger('input').trigger('change');}}catch(e){}" +
-            "try{if(win&&win.\$find&&bestInp.id){var c1=win.\$find(bestInp.id.replace(/_dateInput$/,''));if(c1&&c1.set_selectedDate)c1.set_selectedDate(new Date($tomY,${tomM - 1},$tomD));}}catch(e){}" +
-            "try{if(win&&win.Sys&&win.Sys.Application){var comps=win.Sys.Application.getComponents();for(var ci=0;ci<comps.length;ci++){var cp=comps[ci];if(cp&&cp.get_element&&cp.get_element()===bestInp&&cp.set_selectedDate){cp.set_selectedDate(new Date($tomY,${tomM - 1},$tomD));}}}}catch(e){}" +
-            "bestInp.dispatchEvent(new Event('input',{bubbles:true}));" +
-            "bestInp.dispatchEvent(new Event('change',{bubbles:true}));" +
-            "bestInp.dispatchEvent(new Event('blur',{bubbles:true}));" +
-            "var bestBtn=null, bestBScore=-99;" +
-            "var scope=bestInp.parentElement;" +
-            "for(var up=0;up<7&&scope;up++){" +
-            "var btns=scope.querySelectorAll('input[type=submit],input[type=button],button,a');" +
-            "for(var k=0;k<btns.length;k++){" +
-            "var b=btns[k];" +
-            "var bt=((b.value||'')+' '+(b.innerText||'')+' '+(b.title||'')).trim().toLowerCase();" +
-            "var bsc=0;" +
-            "if(bt.indexOf('tìm kiếm')>=0||bt.indexOf('tim kiem')>=0) bsc=120-up*6;" +
-            "else if(bt==='tìm'||bt.indexOf('xem')>=0||bt.indexOf('lọc')>=0||bt.indexOf('tra cứu')>=0||bt.indexOf('search')>=0) bsc=80-up*6;" +
-            "if(bsc>bestBScore){bestBScore=bsc;bestBtn=b;}}" +
-            "if(bestBScore>=80) break;" +
-            "scope=scope.parentElement;}" +
-            "if(bestBtn){bestBtn.click();return 'clicked:'+bestBScore;}" +
-            "if(bestInp.form){bestInp.form.submit();return 'form';}" +
-            "return 'set_only';}" +
-            "var links=doc.querySelectorAll('a,button,li,[role=tab]');" +
-            "for(var i=0;i<links.length;i++){" +
-            "var t=(links[i].innerText||'').trim().toLowerCase();" +
-            "if(t.length>0&&t.length<40&&(t.indexOf('$tomShort')>=0||t.indexOf('$tomFull')>=0||t.indexOf('ngày mai')>=0)){links[i].click();return 'link';}}" +
-            "return null;}" +
-            "var r=findAndSubmit(document,window);" +
-            "if(r) return r;" +
-            "var ifs=document.querySelectorAll('iframe');" +
-            "for(var f=0;f<ifs.length;f++){" +
-            "try{var ir=findAndSubmit(ifs[f].contentDocument,ifs[f].contentWindow);if(ir) return 'if:'+ir;}catch(e){}" +
-            "var src=(ifs[f].src||'').trim();" +
-            "if(src&&src.indexOf('http')===0&&src.indexOf('facebook')<0&&src.indexOf('youtube')<0&&src.indexOf('google')<0){return 'nav_iframe:'+src;}}" +
-            "return 'none';})()"
-
-        // Slim DOM extractor: grabs ONLY headings + schedule tables + date inputs (strips __VIEWSTATE/scripts/styles -> 95% less RAM!)
-        val jsReadState = "(function(){" +
-            "function readDoc(doc){" +
-            "if(!doc||!doc.body) return {h:'',v:''};" +
-            "var vals=[];var inps=doc.querySelectorAll('input[type=text],input[type=date],input:not([type])');" +
-            "for(var i=0;i<inps.length;i++){var val=(inps[i].value||'').trim();if(val&&val.length<40)vals.push(val);}" +
-            "var parts=[];var tbls=doc.querySelectorAll('table');" +
-            "for(var t=0;t<tbls.length;t++){" +
-            "var tb=tbls[t];if(tb.querySelector('table')) continue;" +
-            "var prev=tb.previousElementSibling;var st=0;" +
-            "while(prev&&st<3){var pt=(prev.innerText||'').trim();if(pt&&pt.length<160){parts.push('<h3>'+pt+'</h3>');break;}prev=prev.previousElementSibling;st++;}" +
-            "parts.push(tb.outerHTML);}" +
-            "var hOut=parts.join('\\n');if(hOut.length>350000)hOut=hOut.substring(0,350000);" +
-            "return {h:hOut,v:vals.join('|')};}" +
-            "var main=readDoc(document);" +
-            "var allH=main.h; var allV=main.v;" +
-            "var ifs=document.querySelectorAll('iframe');" +
-            "for(var f=0;f<ifs.length;f++){try{var ir=readDoc(ifs[f].contentDocument);if(ir.h)allH+='\\n'+ir.h;if(ir.v)allV+='|'+ir.v;}catch(e){}}" +
-            "return JSON.stringify({html:allH,vals:allV});})()"
-
-        fun inspectWebView(isFinalAttempt: Boolean) {
-            if (webProbeToken != myToken || !isActivityAlive()) return
-            val curWv = hiddenScraper ?: return
-            // Snapshot immutable copies on UI thread BEFORE jumping to Dispatchers.IO!
-            val shipsSnapshot = cachedShips.map { JSONObject(it.toString()) }
-            val stateSnapshotStr = stateJson.toString()
-
-            curWv.evaluateJavascript(jsReadState) { raw ->
-                if (webProbeToken != myToken || !isActivityAlive()) return@evaluateJavascript
-                scope.launch(Dispatchers.IO) {
-                    try {
-                        val jsonStr = runCatching { JSONArray("[$raw]").optString(0, "") }.getOrDefault("")
-                        val payload = runCatching { JSONObject(jsonStr) }.getOrNull()
-                        val html = payload?.optString("html", "") ?: ""
-                        val liveVals = payload?.optString("vals", "") ?: ""
-
-                        val tomParsed = if (html.isNotBlank()) {
-                            ShipRepository.parseHtmlTables(
-                                "<html><body>$html</body></html>",
-                                "Cảng vụ TP.HCM",
-                                defaultDateKey = tomorrowKey,
-                                preferDefaultDate = true
-                            ).filter { it.optString("dateKey") == tomorrowKey }
-                        } else emptyList()
-
-                        // Compare STRICTLY against Today's Cảng vụ-only ships (never mixed CV+HT!)
-                        val todayCvSigs = shipsSnapshot
-                            .filter { it.optString("dateKey") == todayKeySnap && it.optBoolean("fromCangVu", false) }
-                            .map { "${it.optString("canonKey")}|${it.optString("type")}|${it.optString("time")}" }
-                            .toSet()
-                        val overlap = tomParsed.count {
-                            todayCvSigs.contains("${it.optString("canonKey")}|${it.optString("type")}|${it.optString("time")}")
-                        }
-                        val overlapRatio = if (tomParsed.isEmpty()) 1.0 else overlap.toDouble() / tomParsed.size.toDouble()
-                        val htmlConfirmed = html.contains(tomFull) || html.contains(tomIso)
-                        // NEVER trust liveVals (JS itself just typed tomFull into the input before the table reloaded!)
-                        // Require genuine table change (overlapRatio < 0.55) OR completed PostBack with non-echoed list!
-                        val isGenuine = tomParsed.isNotEmpty() && (
-                            (todayCvSigs.isEmpty() && postbackCompleted && htmlConfirmed) ||
-                                overlapRatio < 0.55 ||
-                                (postbackCompleted && overlapRatio < 0.72)
-                            )
-
-                        if (isGenuine) {
-                            val existingCv = shipsSnapshot.filter {
-                                it.optString("dateKey") == todayKeySnap
-                            } + tomParsed
-                            val merged = ShipRepository.deduplicateAndSortCangVu(existingCv)
-                            val arr = JSONArray()
-                            for (s in merged) arr.put(s)
-                            val updatedState = runCatching { JSONObject(stateSnapshotStr) }.getOrDefault(JSONObject()).apply {
-                                put("ships", arr)
-                                put("rawCangVuTomorrowCount", tomParsed.size)
-                                put("updatedAt", ShipRepository.nowVnTime())
-                            }
-                            runCatching { applyTimeChangeTracking(updatedState) }
-                            mainHandler.post {
-                                if (webProbeToken != myToken || !isActivityAlive()) return@post
-                                destroyHiddenScraper()
-                                applySyncResult(updatedState)
-                            }
-                        } else if (isFinalAttempt) {
-                            moveToNextUrlDeferred()
-                        }
-                    } catch (_: Throwable) {
-                        if (isFinalAttempt) moveToNextUrlDeferred()
-                    }
+        @JavascriptInterface
+        fun copyText(text: String) {
+            runOnUiThread {
+                try {
+                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("LichTauTPHCM", text))
+                } catch (_: Exception) {
                 }
             }
         }
 
-        wv.webViewClient = object : WebViewClient() {
-            @SuppressLint("WebViewClientOnReceivedSslError")
-            override fun onReceivedSslError(v: WebView?, h: SslErrorHandler?, e: SslError?) {
-                val host = Uri.parse(e?.url ?: "").host ?: ""
-                if (host.endsWith("cangvuhanghaitphcm.gov.vn")) h?.proceed() else h?.cancel()
-            }
+        @JavascriptInterface
+        fun openExternal(url: String) {
+            runOnUiThread { openInBrowser(url) }
+        }
 
-            override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
-                // Prevent Android OS from killing the app if Chromium renderer crashes or is evicted!
-                if (webProbeToken == myToken) moveToNextUrlDeferred()
-                return true
-            }
+        @JavascriptInterface
+        fun setTheme(isDark: Boolean) {
+            runOnUiThread { applyStatusBarStyle(isDark) }
+        }
 
-            override fun onPageFinished(v: WebView?, url: String?) {
-                if (webProbeToken != myToken || !isActivityAlive()) return
-                if (!formSubmitted) {
-                    if (initScheduled) return
-                    initScheduled = true
-                    postManaged(600) {
-                        val curWv = hiddenScraper ?: return@postManaged
-                        curWv.evaluateJavascript(jsSelectTomorrow) { rawRes ->
-                            if (webProbeToken != myToken || !isActivityAlive()) return@evaluateJavascript
-                            val resStr = runCatching { JSONArray("[$rawRes]").optString(0, "") }.getOrDefault("")
-                            if (resStr.startsWith("nav_iframe:")) {
-                                val iframeUrl = resStr.removePrefix("nav_iframe:").trim()
-                                if (iframeUrl.startsWith("http") && visitedIframes.add(iframeUrl)) {
-                                    initScheduled = false
-                                    formSubmitted = false
-                                    cancelActiveProbeRunnables()
-                                    mainHandler.post {
-                                        if (webProbeToken == myToken && isActivityAlive()) {
-                                            runCatching { curWv.loadUrl(iframeUrl) }.onFailure { moveToNextUrlDeferred() }
-                                        }
-                                    }
-                                    return@evaluateJavascript
-                                }
-                            }
-                            if (resStr == "none" || resStr.isEmpty()) {
-                                moveToNextUrlDeferred()
-                                return@evaluateJavascript
-                            }
-                            formSubmitted = true
-                            postManaged(2200) { inspectWebView(isFinalAttempt = false) }
-                            postManaged(4500) { inspectWebView(isFinalAttempt = false) }
-                            postManaged(7500) { inspectWebView(isFinalAttempt = true) }
-                        }
-                    }
-                } else {
-                    postbackCompleted = true
-                    postManaged(550) { inspectWebView(isFinalAttempt = false) }
-                    postManaged(1800) { inspectWebView(isFinalAttempt = true) }
+        @JavascriptInterface
+        fun clearWebCache() {
+            runOnUiThread {
+                try {
+                    webView.clearCache(true)
+                } catch (_: Exception) {
                 }
             }
         }
-        // Safety hard timeout so a hung WebView can NEVER linger or burn battery
-        postManaged(11000) { moveToNextUrlDeferred() }
-        runCatching { wv.loadUrl(targetUrl) }.onFailure { moveToNextUrlDeferred() }
-    }
 
-    private fun ensureActiveTypeHasShipsForDate(dateKey: String) {
-        val forDate = cachedShips.filter { it.optString("dateKey") == dateKey }
-        if (forDate.isEmpty()) return
-        if (forDate.any { it.optString("type") == activeType }) return
-        val fallbackType = listOf("in", "out", "move").firstOrNull { t -> forDate.any { it.optString("type") == t } }
-        if (fallbackType != null && fallbackType != activeType) {
-            activeType = fallbackType
-            updateStatStyles()
-        }
-    }
-
-    private fun updateDateTabs(allShips: List<JSONObject>) {
-        val todayKey = currentTodayKey
-        val tomorrowKey = ShipRepository.getVnDateKey(1)
-
-        val todayCount = allShips.count { it.optString("dateKey") == todayKey }
-        val tomorrowCount = allShips.count { it.optString("dateKey") == tomorrowKey }
-
-        btnToday.text = "Hôm nay ${ShipRepository.formatDateShort(todayKey)} ($todayCount)"
-        btnTomorrow.text = if (isSyncingTomorrow && tomorrowCount == 0) {
-            "Ngày mai ${ShipRepository.formatDateShort(tomorrowKey)} (⟳)"
-        } else {
-            "Ngày mai ${ShipRepository.formatDateShort(tomorrowKey)} ($tomorrowCount)"
-        }
-
-        val isToday = selectedDateKey == todayKey
-        btnToday.background = bgBox(if (isToday) colBlueBtn else colCard, if (isToday) colAccent else colBorder, if (isToday) 2 else 1, 10)
-        btnToday.setTextColor(if (isToday) Color.WHITE else colText)
-
-        btnTomorrow.background = bgBox(if (!isToday) colBlueBtn else colCard, if (!isToday) colAccent else colBorder, if (!isToday) 2 else 1, 10)
-        btnTomorrow.setTextColor(if (!isToday) Color.WHITE else colText)
-    }
-
-    private fun renderShips() {
-        updateDateTabs(cachedShips)
-
-        val byDate = cachedShips.filter { it.optString("dateKey") == selectedDateKey }
-        statNums["in"]?.text = byDate.count { it.optString("type") == "in" }.toString()
-        statNums["out"]?.text = byDate.count { it.optString("type") == "out" }.toString()
-        statNums["move"]?.text = byDate.count { it.optString("type") == "move" }.toString()
-
-        updatedTv.text = "Cập nhật: " + stateJson.optString("updatedAt", "--").ifBlank { "--" }
-        sourceStatsTv.text = "Cảng vụ: ${byDate.size} lượt"
-
-        val qClean = searchQueryNorm.trim()
-        val qCompact = qClean.replace(" ", "").replace("-", "")
-        val matched = byDate.filter { s ->
-            if (s.optString("type") != activeType) return@filter false
-            if (qClean.isEmpty()) return@filter true
-            val nameNorm = nameIndexMap[s] ?: ShipRepository.stripVietnameseDiacritics(s.optString("name")).trim()
-            val nameCompact = nameCompactMap[s] ?: nameNorm.replace(" ", "").replace("-", "")
-            if (qClean.length == 1) {
-                nameNorm.startsWith(qClean)
-            } else {
-                nameNorm.contains(qClean) || (qCompact.length >= 2 && nameCompact.contains(qCompact))
+        @JavascriptInterface
+        fun httpGet(url: String, reqId: String) {
+            httpExecutor.execute {
+                val resultObj = JSONObject()
+                try {
+                    val cm = newCookieManager()
+                    val busted = appendCacheBuster(url)
+                    val res = executeHttp(busted, "GET", null, cm, null)
+                    resultObj.put("ok", res.code in 200..299 && res.body.isNotEmpty())
+                    resultObj.put("code", res.code)
+                    resultObj.put("body", res.body)
+                    resultObj.put("error", res.error ?: "")
+                } catch (e: Exception) {
+                    resultObj.put("ok", false)
+                    resultObj.put("code", 0)
+                    resultObj.put("body", "")
+                    resultObj.put("error", e.message ?: e.javaClass.simpleName)
+                }
+                sendJsCallback("__onNativeHttpResult", reqId, resultObj.toString())
             }
         }
-        val filtered = if (qClean.length >= 2) {
-            val baseSorted = ShipRepository.sortShipsAZ(matched)
-            val prefixList = mutableListOf<JSONObject>()
-            val wordPrefixList = mutableListOf<JSONObject>()
-            val otherList = mutableListOf<JSONObject>()
-            for (s in baseSorted) {
-                val n = nameIndexMap[s] ?: ShipRepository.stripVietnameseDiacritics(s.optString("name")).trim()
-                when {
-                    n.startsWith(qClean) -> prefixList.add(s)
-                    n.split(" ").any { it.startsWith(qClean) } -> wordPrefixList.add(s)
-                    else -> otherList.add(s)
+
+        @JavascriptInterface
+        fun syncSchedule(sourceUrl: String?, todayIso: String, tomorrowIso: String) {
+            if (!isSyncing.compareAndSet(false, true)) {
+                return
+            }
+            syncExecutor.execute {
+                val payload = JSONObject()
+                try {
+                    val baseUrl = if (!sourceUrl.isNullOrBlank()) sourceUrl.trim() else DEFAULT_SOURCE_URL
+                    val bundle = fetchFullScheduleBundle(baseUrl, todayIso, tomorrowIso)
+                    sendJsCallback("__onNativeScheduleSync", null, bundle.toString())
+                } catch (e: Exception) {
+                    payload.put("ok", false)
+                    payload.put("error", e.message ?: "Lỗi đồng bộ không xác định")
+                    payload.put("todayIso", todayIso)
+                    payload.put("tomorrowIso", tomorrowIso)
+                    sendJsCallback("__onNativeScheduleSync", null, payload.toString())
+                } finally {
+                    isSyncing.set(false)
                 }
             }
-            prefixList + wordPrefixList + otherList
-        } else {
-            ShipRepository.sortShipsAZ(matched)
-        }
-
-        shipAdapter.updateItems(filtered)
-        if (filtered.isEmpty()) {
-            val dayName = if (selectedDateKey == currentTodayKey) {
-                "Hôm nay (${ShipRepository.formatDateShort(selectedDateKey)})"
-            } else {
-                "Ngày mai (${ShipRepository.formatDateShort(selectedDateKey)})"
-            }
-            val activeTypeLabel = when (activeType) {
-                "out" -> "Rời cảng"
-                "move" -> "Dời cảng"
-                else -> "Cập cảng"
-            }
-            emptyTv.text = when {
-                isSyncing || (selectedDateKey != currentTodayKey && (isSyncingTomorrow || isProbingTomorrow)) ->
-                    "Đang tải lịch tàu $dayName..."
-                searchQueryNorm.isNotBlank() ->
-                    "Không tìm thấy tên tàu phù hợp."
-                byDate.isNotEmpty() ->
-                    "Chưa có tàu $activeTypeLabel cho $dayName."
-                selectedDateKey != currentTodayKey ->
-                    "Chưa có dữ liệu lịch tàu từ Cảng vụ cho $dayName.\nNhấn Đồng bộ để kiểm tra lại."
-                else ->
-                    "Chưa có lượt tàu cho $dayName.\nNhấn Đồng bộ để kiểm tra lại."
-            }
-            emptyTv.visibility = View.VISIBLE
-            shipListView.visibility = View.GONE
-        } else {
-            emptyTv.visibility = View.GONE
-            shipListView.visibility = View.VISIBLE
         }
     }
 
-    private class ShipViewHolder(
-        val outer: LinearLayout,
-        val stripe: View,
-        val nameTv: TextView,
-        val etaTv: TextView,
-        val rescheduleTv: TextView,
-        val routeTv: TextView,
-        val specTv: TextView
+    // =========================================================================
+    // Zero-Cache ASP.NET WebForms Multi-Day & Multi-Page Crawler
+    // =========================================================================
+    private data class HttpResult(
+        val code: Int,
+        val finalUrl: String,
+        val body: String,
+        val error: String? = null
     )
 
-    private inner class ShipAdapter : BaseAdapter() {
-        private var items: List<JSONObject> = emptyList()
+    private data class FormInfo(
+        val actionUrl: String,
+        val fields: LinkedHashMap<String, String>,
+        val dateFields: List<Pair<String, String>>, // (name, currentValue)
+        val submitName: String?,
+        val submitValue: String?,
+        val categorySelectName: String?,
+        val categoryOptions: List<Pair<String, String>>,
+        val paginationTargets: List<Pair<String, String>>, // (eventTarget, eventArg)
+        val paginationUrls: List<String>
+    )
 
-        fun updateItems(newItems: List<JSONObject>) {
-            items = newItems
-            notifyDataSetChanged()
+    private fun newCookieManager(): CookieManager {
+        return CookieManager(null, CookiePolicy.ACCEPT_ALL)
+    }
+
+    private fun appendCacheBuster(url: String): String {
+        val sep = if (url.contains("?")) "&" else "?"
+        return "${url}${sep}_ts=${System.currentTimeMillis()}"
+    }
+
+    private fun isoToVnDate(iso: String): String {
+        val parts = iso.split("-")
+        return if (parts.size == 3) "${parts[2]}/${parts[1]}/${parts[0]}" else iso
+    }
+
+    private fun formatDateMatchingSample(iso: String, sampleValue: String): String {
+        val parts = iso.split("-")
+        if (parts.size != 3) return iso
+        val y = parts[0]
+        val m = parts[1]
+        val d = parts[2]
+        return when {
+            Regex("^\\d{4}-\\d{2}-\\d{2}").containsMatchIn(sampleValue) -> "$y-$m-$d"
+            Regex("^\\d{1,2}-\\d{1,2}-\\d{4}").containsMatchIn(sampleValue) -> "$d-$m-$y"
+            else -> "$d/$m/$y"
+        }
+    }
+
+    private fun nowVnTimestamp(): String {
+        val sdf = SimpleDateFormat("HH:mm dd/MM", Locale.ROOT)
+        sdf.timeZone = TimeZone.getTimeZone("GMT+07:00")
+        return sdf.format(Date())
+    }
+
+    private fun fetchFullScheduleBundle(baseUrl: String, todayIso: String, tomorrowIso: String): JSONObject {
+        val warnings = JSONArray()
+        val todayPages = JSONArray()
+        val tomorrowPages = JSONArray()
+        val seenHashesToday = HashSet<Int>()
+        val seenHashesTomorrow = HashSet<Int>()
+
+        fun addPage(arr: JSONArray, seen: HashSet<Int>, label: String, html: String, url: String) {
+            if (html.length < 200) return
+            val h = html.hashCode()
+            if (seen.add(h)) {
+                val p = JSONObject()
+                p.put("label", label)
+                p.put("url", url)
+                p.put("html", html)
+                arr.put(p)
+            }
         }
 
-        override fun getCount(): Int = items.size
-        override fun getItem(position: Int): JSONObject = items[position]
-        override fun getItemId(position: Int): Long = position.toLong()
+        // ---- SESSION 1: TODAY (Fresh CookieManager + Fresh GET) ----
+        val cmToday = newCookieManager()
+        val firstGetUrl = appendCacheBuster(baseUrl)
+        val firstRes = executeHttp(firstGetUrl, "GET", null, cmToday, null)
 
-        override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
-            val holder: ShipViewHolder
-            val view: View
-            if (convertView == null) {
-                val outer = LinearLayout(this@MainActivity).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                }
-                val stripe = View(this@MainActivity).apply {
-                    layoutParams = LinearLayout.LayoutParams(dp(4), -1).apply {
-                        topMargin = dp(8); bottomMargin = dp(8); leftMargin = dp(6)
+        if (firstRes.code !in 200..299 || firstRes.body.isEmpty()) {
+            return JSONObject().apply {
+                put("ok", false)
+                put("httpStatus", firstRes.code)
+                put("error", firstRes.error ?: "Không kết nối được trang Cảng vụ (HTTP ${firstRes.code})")
+                put("todayIso", todayIso)
+                put("tomorrowIso", tomorrowIso)
+            }
+        }
+
+        addPage(todayPages, seenHashesToday, "default_p1", firstRes.body, firstRes.finalUrl)
+        val formToday = parseAspNetForm(firstRes.body, firstRes.finalUrl)
+
+        // Crawl ALL pagination pages from default view
+        crawlAllPages(
+            firstRes.body,
+            firstRes.finalUrl,
+            cmToday,
+            "default",
+            todayPages,
+            seenHashesToday,
+            warnings
+        )
+
+        // Also check if a category dropdown has separate Arrival/Departure/Shifting options
+        if (formToday.categorySelectName != null && formToday.categoryOptions.size in 2..6) {
+            val selectedVal = formToday.fields[formToday.categorySelectName] ?: ""
+            val hasAllOption = formToday.categoryOptions.any { (_, lbl) ->
+                val l = lbl.lowercase(Locale.ROOT)
+                l.contains("tất cả") || l.contains("tat ca") || l.contains("all")
+            }
+            if (!hasAllOption || formToday.categoryOptions.none { it.first == selectedVal && (it.second.lowercase(Locale.ROOT).contains("tất cả") || it.second.lowercase(Locale.ROOT).contains("all")) }) {
+                for ((optVal, optLbl) in formToday.categoryOptions) {
+                    if (optVal == selectedVal) continue
+                    val l = optLbl.lowercase(Locale.ROOT)
+                    if (l.contains("chọn") || l.contains("chon")) continue
+                    val catCm = newCookieManager()
+                    val catGet = executeHttp(appendCacheBuster(baseUrl), "GET", null, catCm, null)
+                    if (catGet.code !in 200..299) continue
+                    val catForm = parseAspNetForm(catGet.body, catGet.finalUrl)
+                    val postFields = LinkedHashMap(catForm.fields)
+                    postFields[formToday.categorySelectName] = optVal
+                    if (catForm.submitName != null) {
+                        postFields[catForm.submitName] = catForm.submitValue ?: ""
+                    } else {
+                        postFields["__EVENTTARGET"] = formToday.categorySelectName
+                        postFields["__EVENTARGUMENT"] = ""
+                    }
+                    val catRes = executeHttp(catForm.actionUrl, "POST", encodeForm(postFields), catCm, catGet.finalUrl)
+                    if (catRes.code in 200..299 && catRes.body.isNotEmpty()) {
+                        addPage(todayPages, seenHashesToday, "cat_${optVal}_p1", catRes.body, catRes.finalUrl)
+                        crawlAllPages(catRes.body, catRes.finalUrl, catCm, "cat_${optVal}", todayPages, seenHashesToday, warnings)
                     }
                 }
-                val inner = LinearLayout(this@MainActivity).apply {
-                    orientation = LinearLayout.VERTICAL
-                    setPadding(dp(10), dp(9), dp(12), dp(9))
-                    layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+            }
+        }
+
+        // Explicit POST for TODAY if form has date fields (in case default page defaults to a subset)
+        if (formToday.dateFields.isNotEmpty()) {
+            val todayPostCm = newCookieManager()
+            val todayGet = executeHttp(appendCacheBuster(baseUrl), "GET", null, todayPostCm, null)
+            if (todayGet.code in 200..299 && todayGet.body.isNotEmpty()) {
+                val tf = parseAspNetForm(todayGet.body, todayGet.finalUrl)
+                val postFields = buildDatePostFields(tf, todayIso)
+                val todayPostRes = executeHttp(tf.actionUrl, "POST", encodeForm(postFields), todayPostCm, todayGet.finalUrl)
+                if (todayPostRes.code in 200..299 && todayPostRes.body.isNotEmpty()) {
+                    addPage(todayPages, seenHashesToday, "today_post_p1", todayPostRes.body, todayPostRes.finalUrl)
+                    crawlAllPages(todayPostRes.body, todayPostRes.finalUrl, todayPostCm, "today_post", todayPages, seenHashesToday, warnings)
                 }
-                val top = LinearLayout(this@MainActivity).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                }
-                val nameTv = TextView(this@MainActivity).apply {
-                    textSize = 15f
-                    setTypeface(null, Typeface.BOLD)
-                    layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
-                }
-                val etaTv = TextView(this@MainActivity).apply {
-                    textSize = 11f
-                    setTypeface(null, Typeface.BOLD)
-                    setPadding(dp(9), dp(3), dp(9), dp(3))
-                }
-                top.addView(nameTv)
-                top.addView(etaTv)
-                inner.addView(top)
-
-                val rescheduleTv = TextView(this@MainActivity).apply {
-                    textSize = 12f
-                    setTypeface(null, Typeface.BOLD)
-                    setPadding(0, dp(4), 0, 0)
-                    visibility = View.GONE
-                }
-                inner.addView(rescheduleTv)
-
-                val routeTv = TextView(this@MainActivity).apply {
-                    textSize = 12.5f
-                    setTypeface(null, Typeface.BOLD)
-                    setPadding(dp(8), dp(3), dp(8), dp(3))
-                    layoutParams = LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(5) }
-                }
-                inner.addView(routeTv)
-
-                val specTv = TextView(this@MainActivity).apply {
-                    textSize = 11.5f
-                    setPadding(0, dp(4), 0, 0)
-                }
-                inner.addView(specTv)
-                outer.addView(stripe)
-                outer.addView(inner)
-
-                holder = ShipViewHolder(outer, stripe, nameTv, etaTv, rescheduleTv, routeTv, specTv)
-                outer.tag = holder
-                view = outer
-            } else {
-                view = convertView
-                holder = convertView.tag as ShipViewHolder
             }
-
-            val ship = items[position]
-            val type = ship.optString("type", "in")
-            val isCancelled = ship.optBoolean("isCancelled", false)
-            val isRescheduled = !isCancelled && ship.optBoolean("isRescheduled", false)
-            val timeStr = ship.optString("time").trim()
-            val oldTime = ship.optString("oldTime").trim()
-            val baseDateKey = ship.optString("dateKey", selectedDateKey)
-
-            val span = if (isRescheduled && oldTime.isNotBlank() && timeStr.isNotBlank()) {
-                ShipRepository.resolveRescheduleDates(
-                    baseDateKey = baseDateKey,
-                    oldTime = oldTime,
-                    newTime = timeStr,
-                    explicitOldDateKey = ship.optString("oldDateKey"),
-                    explicitNewDateKey = ship.optString("newDateKey")
-                )
-            } else {
-                ShipRepository.RescheduleSpan(baseDateKey, baseDateKey, false)
-            }
-            val isCrossDay = isRescheduled && span.isCrossDay
-
-            val normalCol = when (type) {
-                "out" -> colOut
-                "move" -> colMove
-                else -> colIn
-            }
-            val statusColor = when {
-                isCancelled -> colRed
-                isRescheduled -> colYellow
-                else -> normalCol
-            }
-
-            val etaLabel = when {
-                isCancelled -> if (timeStr.isNotBlank()) "HỦY • $timeStr" else "HỦY"
-                isCrossDay && timeStr.isNotBlank() -> "ETA $timeStr (${ShipRepository.formatDateShort(span.newDateKey)})"
-                timeStr.isNotBlank() -> "ETA $timeStr"
-                else -> "ETA --:--"
-            }
-
-            val cardBg = (holder.outer.background as? GradientDrawable) ?: bgBox(colCard, colBorder, 1, 13).also {
-                holder.outer.background = it
-            }
-            cardBg.setColor(colCard)
-            cardBg.setStroke(dp(1), when { isCancelled -> colRed; isRescheduled -> colYellow; else -> colBorder })
-
-            val stripeBg = (holder.stripe.background as? GradientDrawable) ?: bgBox(statusColor, radiusDp = 4).also {
-                holder.stripe.background = it
-            }
-            stripeBg.setColor(statusColor)
-
-            holder.nameTv.text = ship.optString("name", "Không rõ")
-            holder.nameTv.setTextColor(if (isCancelled) colRed else colText)
-            holder.nameTv.paintFlags = if (isCancelled) {
-                holder.nameTv.paintFlags or Paint.STRIKE_THRU_TEXT_FLAG
-            } else {
-                holder.nameTv.paintFlags and Paint.STRIKE_THRU_TEXT_FLAG.inv()
-            }
-
-            holder.etaTv.text = etaLabel
-            holder.etaTv.setTextColor(statusColor)
-            val etaBg = (holder.etaTv.background as? GradientDrawable) ?: bgBox(Color.TRANSPARENT, radiusDp = 16).also {
-                holder.etaTv.background = it
-            }
-            etaBg.setColor(Color.argb(42, Color.red(statusColor), Color.green(statusColor), Color.blue(statusColor)))
-
-            // Display yellow before/after time & date for ALL rescheduled vessels (both same-day & cross-day!)
-            if (isRescheduled) {
-                val oldDShort = ShipRepository.formatDateShort(span.oldDateKey)
-                val newDShort = ShipRepository.formatDateShort(span.newDateKey)
-                holder.rescheduleTv.text = when {
-                    oldTime.isNotBlank() && timeStr.isNotBlank() ->
-                        "⏱ $oldTime $oldDShort - $timeStr $newDShort"
-                    timeStr.isNotBlank() ->
-                        "⏱ Đổi giờ → $timeStr $newDShort"
-                    else ->
-                        "⏱ Đã đổi giờ"
-                }
-                holder.rescheduleTv.setTextColor(colYellow)
-                holder.rescheduleTv.visibility = View.VISIBLE
-            } else {
-                holder.rescheduleTv.visibility = View.GONE
-            }
-
-            val route = ship.optString("route").trim()
-            val spec = ship.optString("spec").trim()
-
-            if (route.isBlank()) {
-                holder.routeTv.visibility = View.GONE
-            } else {
-                val actionTag = when (type) {
-                    "out" -> "Rời"
-                    "move" -> "Dời"
-                    else -> "Cập"
-                }
-                val routeAccent = if (isCancelled) colRed else normalCol
-                val routeTextCol = routeHighlightColor(type, isCancelled)
-                val routeBg = (holder.routeTv.background as? GradientDrawable) ?: bgBox(Color.TRANSPARENT, radiusDp = 7).also {
-                    holder.routeTv.background = it
-                }
-                routeBg.setColor(Color.argb(if (isLight) 20 else 28, Color.red(routeAccent), Color.green(routeAccent), Color.blue(routeAccent)))
-                routeBg.setStroke(dp(1), Color.argb(if (isLight) 80 else 95, Color.red(routeAccent), Color.green(routeAccent), Color.blue(routeAccent)))
-                holder.routeTv.text = "⚓ $actionTag: $route"
-                holder.routeTv.setTextColor(routeTextCol)
-                holder.routeTv.visibility = View.VISIBLE
-            }
-
-            if (spec.isBlank()) {
-                holder.specTv.visibility = View.GONE
-            } else {
-                holder.specTv.text = "📏 $spec"
-                holder.specTv.setTextColor(colMuted)
-                holder.specTv.visibility = View.VISIBLE
-            }
-            return view
-        }
-    }
-
-    private fun makeDialogSectionCard(): LinearLayout {
-        return LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = bgBox(colCardAlt, colBorder, 1, 12)
-        }
-    }
-
-    private fun makeMetricTile(label: String, value: String): LinearLayout {
-        return LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(6), dp(8), dp(6), dp(8))
-            background = bgBox(colCardAlt, colBorder, 1, 10)
-            addView(TextView(this@MainActivity).apply {
-                text = label
-                textSize = 10.5f
-                setTextColor(colMuted)
-            })
-            addView(TextView(this@MainActivity).apply {
-                text = value
-                textSize = 14f
-                setTypeface(null, Typeface.BOLD)
-                setTextColor(colText)
-                setPadding(0, dp(2), 0, 0)
-            })
-        }
-    }
-
-    /**
-     * Redesigned modern Vessel Detail Modal (theme-synced card, ETA badge, metric tiles, route box, structured 2-col table).
-     */
-    private fun showDetailDialog(ship: JSONObject) {
-        val name = ship.optString("name", "Chi tiết tàu")
-        val type = ship.optString("type", "in")
-        val baseDateKey = ship.optString("dateKey", selectedDateKey)
-        val dateStr = ship.optString("dateDisplay", ShipRepository.formatDateFull(baseDateKey))
-        val timeStr = ship.optString("time").trim()
-        val oldTime = ship.optString("oldTime").trim()
-        val route = ship.optString("route").trim()
-        val loa = ship.optString("loa").trim()
-        val draft = ship.optString("draft").trim()
-        val dwt = ship.optString("dwt").trim()
-        val grt = ship.optString("grt").trim()
-        val isCancelled = ship.optBoolean("isCancelled", false)
-        val isRescheduled = !isCancelled && ship.optBoolean("isRescheduled", false)
-
-        val span = if (isRescheduled && oldTime.isNotBlank() && timeStr.isNotBlank()) {
-            ShipRepository.resolveRescheduleDates(
-                baseDateKey = baseDateKey,
-                oldTime = oldTime,
-                newTime = timeStr,
-                explicitOldDateKey = ship.optString("oldDateKey"),
-                explicitNewDateKey = ship.optString("newDateKey")
-            )
-        } else {
-            ShipRepository.RescheduleSpan(baseDateKey, baseDateKey, false)
-        }
-        val isCrossDay = isRescheduled && span.isCrossDay
-        val oldDateFull = ShipRepository.formatDateFull(span.oldDateKey)
-        val newDateFull = ShipRepository.formatDateFull(span.newDateKey)
-        val newDateShort = ShipRepository.formatDateShort(span.newDateKey)
-
-        val typeColor = when (type) { "out" -> colOut; "move" -> colMove; else -> colIn }
-        val typeText = when (type) { "out" -> "Rời cảng"; "move" -> "Dời cảng"; else -> "Cập cảng" }
-        val statusColor = when {
-            isCancelled -> colRed
-            isRescheduled -> colYellow
-            else -> typeColor
-        }
-        val etaBadgeText = when {
-            isCancelled -> if (timeStr.isNotBlank()) "HỦY • $timeStr" else "ĐÃ HỦY"
-            isCrossDay && timeStr.isNotBlank() -> "ĐỔI GIỜ • $timeStr ($newDateShort)"
-            isRescheduled -> if (timeStr.isNotBlank()) "ĐỔI GIỜ • $timeStr" else "ĐỔI GIỜ"
-            timeStr.isNotBlank() -> "ETA $timeStr"
-            else -> "ETA --:--"
         }
 
-        val scroll = ScrollView(this)
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(14))
-            background = bgBox(colCard, when { isCancelled -> colRed; isRescheduled -> colYellow; else -> colBorder }, 1, 18)
-        }
-        scroll.addView(root)
+        // ---- SESSION 2: TOMORROW (100% FRESH CookieManager + FRESH GET + FRESH POST!) ----
+        val cmTomorrow = newCookieManager()
+        val tomFreshGet = executeHttp(appendCacheBuster(baseUrl), "GET", null, cmTomorrow, null)
+        var tomorrowMethod = "none"
 
-        // 1. Header: Vessel Name + ETA/Status Badge
-        val hdrRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val nameTv = TextView(this).apply {
-            text = name
-            textSize = 18f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(if (isCancelled) colRed else colText)
-            if (isCancelled) paintFlags = paintFlags or Paint.STRIKE_THRU_TEXT_FLAG
-            layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(8) }
-        }
-        val statusBadge = TextView(this).apply {
-            text = etaBadgeText
-            textSize = 11f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(statusColor)
-            background = bgBox(
-                Color.argb(42, Color.red(statusColor), Color.green(statusColor), Color.blue(statusColor)),
-                radiusDp = 14
-            )
-            setPadding(dp(10), dp(4), dp(10), dp(4))
-        }
-        hdrRow.addView(nameTv)
-        hdrRow.addView(statusBadge)
-        root.addView(hdrRow, mlp(6))
+        if (tomFreshGet.code in 200..299 && tomFreshGet.body.isNotEmpty()) {
+            val tfTom = parseAspNetForm(tomFreshGet.body, tomFreshGet.finalUrl)
+            // Always also keep default page available to tomorrow parser in case page renders both today+tomorrow
+            addPage(tomorrowPages, seenHashesTomorrow, "tom_base_p1", tomFreshGet.body, tomFreshGet.finalUrl)
 
-        // 2. Subtitle Pills: Movement Type + Date (+ Old -> New time if rescheduled)
-        val subRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val typePill = TextView(this).apply {
-            text = typeText
-            textSize = 11f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(typeColor)
-            background = bgBox(
-                Color.argb(30, Color.red(typeColor), Color.green(typeColor), Color.blue(typeColor)),
-                radiusDp = 8
-            )
-            setPadding(dp(8), dp(2), dp(8), dp(2))
-        }
-        val dateTv = TextView(this).apply {
-            text = if (isCrossDay) "📅 $oldDateFull - $newDateFull" else "📅 $dateStr"
-            textSize = 12f
-            setTextColor(colMuted)
-            setPadding(dp(8), 0, 0, 0)
-        }
-        subRow.addView(typePill)
-        subRow.addView(dateTv)
-        root.addView(subRow, mlp(if (isRescheduled) 10 else 12))
-
-        // Highlighted Yellow Reschedule Card for ALL rescheduled vessels (same-day & cross-day)
-        if (isRescheduled) {
-            val reschedCard = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(12), dp(9), dp(12), dp(9))
-                background = bgBox(
-                    Color.argb(if (isLight) 28 else 38, Color.red(colYellow), Color.green(colYellow), Color.blue(colYellow)),
-                    colYellow,
-                    1,
-                    12
-                )
-            }
-            reschedCard.addView(TextView(this).apply {
-                text = if (isCrossDay) {
-                    "⏱ Đổi giờ qua ngày (Trước đổi - Sau đổi)"
+            if (tfTom.dateFields.isNotEmpty()) {
+                tomorrowMethod = "aspnet_post"
+                val tomFields = buildDatePostFields(tfTom, tomorrowIso)
+                val tomPostRes = executeHttp(tfTom.actionUrl, "POST", encodeForm(tomFields), cmTomorrow, tomFreshGet.finalUrl)
+                if (tomPostRes.code in 200..299 && tomPostRes.body.isNotEmpty()) {
+                    addPage(tomorrowPages, seenHashesTomorrow, "tom_post_p1", tomPostRes.body, tomPostRes.finalUrl)
+                    crawlAllPages(tomPostRes.body, tomPostRes.finalUrl, cmTomorrow, "tom_post", tomorrowPages, seenHashesTomorrow, warnings)
                 } else {
-                    "⏱ Thông tin đổi giờ (Trước đổi - Sau đổi)"
+                    warnings.put("POST ngày mai thất bại (HTTP ${tomPostRes.code})")
                 }
-                textSize = 11f
-                setTextColor(colYellow)
-            })
-            reschedCard.addView(TextView(this).apply {
-                text = when {
-                    oldTime.isNotBlank() && timeStr.isNotBlank() ->
-                        "$oldTime $oldDateFull - $timeStr $newDateFull"
-                    timeStr.isNotBlank() ->
-                        "Đổi giờ → $timeStr $newDateFull"
-                    else ->
-                        "Tàu đã điều chỉnh giờ"
-                }
-                textSize = 14f
-                setTypeface(null, Typeface.BOLD)
-                setTextColor(colYellow)
-                setPadding(0, dp(3), 0, 0)
-            })
-            root.addView(reschedCard, mlp(10))
-        }
-
-        // 3. Technical Dimension Tiles (Dài / Mớn / DWT / GRT)
-        val metrics = mutableListOf<Pair<String, String>>()
-        if (loa.isNotBlank()) metrics.add("Chiều dài" to "${loa}m")
-        if (draft.isNotBlank()) metrics.add("Mớn nước" to "${draft}m")
-        if (dwt.isNotBlank()) metrics.add("DWT" to dwt)
-        if (grt.isNotBlank()) metrics.add("GRT" to grt)
-
-        if (metrics.isNotEmpty()) {
-            val metricsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            for ((idx, pair) in metrics.withIndex()) {
-                val tile = makeMetricTile(pair.first, pair.second)
-                val lp = LinearLayout.LayoutParams(0, -2, 1f).apply {
-                    if (idx > 0) leftMargin = dp(6)
-                }
-                metricsRow.addView(tile, lp)
-            }
-            root.addView(metricsRow, mlp(10))
-        }
-
-        // 4. Route Highlight Card (accent-tinted to match Cập / Rời / Dời)
-        if (route.isNotBlank()) {
-            val routeAccent = if (isCancelled) colRed else typeColor
-            val routeTextCol = routeHighlightColor(type, isCancelled)
-            val routeTitle = when (type) {
-                "out" -> "⚓ Cảng rời bến"
-                "move" -> "⚓ Tuyến dời cảng"
-                else -> "⚓ Cảng cập bến"
-            }
-            val routeCard = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(12), dp(10), dp(12), dp(10))
-                background = bgBox(
-                    Color.argb(if (isLight) 20 else 28, Color.red(routeAccent), Color.green(routeAccent), Color.blue(routeAccent)),
-                    Color.argb(if (isLight) 105 else 120, Color.red(routeAccent), Color.green(routeAccent), Color.blue(routeAccent)),
-                    1,
-                    12
+            } else {
+                // Fallback: try query string parameters for Tomorrow
+                tomorrowMethod = "query_fallback"
+                val vnTom = URLEncoder.encode(isoToVnDate(tomorrowIso), "UTF-8")
+                val sep = if (baseUrl.contains("?")) "&" else "?"
+                val altUrls = listOf(
+                    "${baseUrl}${sep}date=$vnTom&_ts=${System.currentTimeMillis()}",
+                    "${baseUrl}${sep}ngay=$vnTom&_ts=${System.currentTimeMillis()}"
                 )
+                for ((idx, u) in altUrls.withIndex()) {
+                    val altRes = executeHttp(u, "GET", null, cmTomorrow, tomFreshGet.finalUrl)
+                    if (altRes.code in 200..299 && altRes.body.isNotEmpty()) {
+                        addPage(tomorrowPages, seenHashesTomorrow, "tom_q${idx}_p1", altRes.body, altRes.finalUrl)
+                    }
+                }
             }
-            routeCard.addView(TextView(this).apply {
-                text = routeTitle
-                textSize = 11f
-                setTypeface(null, Typeface.BOLD)
-                setTextColor(routeAccent)
-            })
-            routeCard.addView(TextView(this).apply {
-                text = route
-                textSize = 15f
-                setTypeface(null, Typeface.BOLD)
-                setTextColor(routeTextCol)
-                setPadding(0, dp(3), 0, 0)
-            })
-            root.addView(routeCard, mlp(10))
+        } else {
+            warnings.put("Không thể tải phiên mới cho ngày mai (HTTP ${tomFreshGet.code})")
         }
 
-        // 5. Structured 2-Column Details Table (filters out STT & redundant raw columns)
-        val copyTimeSummary = when {
-            isCancelled -> if (timeStr.isNotBlank()) "ĐÃ HỦY ($timeStr)" else "ĐÃ HỦY"
-            isCrossDay && oldTime.isNotBlank() && timeStr.isNotBlank() -> "Đổi giờ: $oldTime $oldDateFull - $timeStr $newDateFull"
-            isRescheduled && oldTime.isNotBlank() && timeStr.isNotBlank() -> "Đổi giờ: $oldTime $oldDateFull - $timeStr $newDateFull"
-            timeStr.isNotBlank() -> "ETA $timeStr"
-            else -> dateStr
-        }
-        val copyLines = mutableListOf("🚢 $name ($typeText • $copyTimeSummary)")
-        if (route.isNotBlank()) copyLines.add("- Cầu bến: $route")
-        if (ship.optString("spec").isNotBlank()) copyLines.add("- Thông số: ${ship.optString("spec")}")
-
-        val details = ship.optJSONObject("details") ?: JSONObject()
-        val displayRows = mutableListOf<Pair<String, String>>()
-        val sourceLabel = ship.optString("source", "Cảng vụ TP.HCM").ifBlank { "Cảng vụ TP.HCM" }
-        if (sourceLabel.isNotBlank()) {
-            displayRows.add("Nguồn dữ liệu" to sourceLabel)
-        }
-        val skipKeys = setOf("stt", "tt", "no", "no.", "n.", "n", "tên tàu", "tàu vào cảng", "tàu rời cảng", "tàu dời tại cảng")
-
-        val keys = details.keys()
-        while (keys.hasNext()) {
-            val k = keys.next()
-            val v = details.optString(k).trim()
-            if (v.isBlank()) continue
-            val kLow = k.lowercase(Locale("vi", "VN")).trim()
-            if (skipKeys.contains(kLow)) continue
-            if (v.equals(name, ignoreCase = true)) continue
-            displayRows.add(k to v)
-            copyLines.add("- $k: $v")
+        val diag = JSONObject().apply {
+            put("httpStatus", firstRes.code)
+            put("firstPageBytes", firstRes.body.length)
+            put("todayPagesFetched", todayPages.length())
+            put("tomorrowPagesFetched", tomorrowPages.length())
+            put("dateFields", JSONArray(formToday.dateFields.map { "${it.first}=${it.second}" }))
+            put("submitButton", formToday.submitName ?: "none")
+            put("paginationDetected", formToday.paginationTargets.size + formToday.paginationUrls.size)
+            put("tomorrowMethod", tomorrowMethod)
+            put("warnings", warnings)
         }
 
-        if (displayRows.isNotEmpty()) {
-            val tableCard = makeDialogSectionCard()
-            tableCard.addView(TextView(this).apply {
-                text = "Thông tin chi tiết"
-                textSize = 11.5f
-                setTypeface(null, Typeface.BOLD)
-                setTextColor(colText)
-                setPadding(0, 0, 0, dp(6))
-            })
+        return JSONObject().apply {
+            put("ok", true)
+            put("syncedAt", nowVnTimestamp())
+            put("syncedEpochMs", System.currentTimeMillis())
+            put("todayIso", todayIso)
+            put("tomorrowIso", tomorrowIso)
+            put("todayPages", todayPages)
+            put("tomorrowPages", tomorrowPages)
+            put("diagnostics", diag)
+        }
+    }
 
-            for ((idx, pair) in displayRows.withIndex()) {
-                if (idx > 0) {
-                    tableCard.addView(View(this).apply {
-                        setBackgroundColor(Color.argb(90, Color.red(colBorder), Color.green(colBorder), Color.blue(colBorder)))
-                        layoutParams = LinearLayout.LayoutParams(-1, dp(1)).apply {
-                            topMargin = dp(5); bottomMargin = dp(5)
+    private fun buildDatePostFields(form: FormInfo, targetIso: String): LinkedHashMap<String, String> {
+        val postFields = LinkedHashMap(form.fields)
+        for ((fieldName, sampleVal) in form.dateFields) {
+            postFields[fieldName] = formatDateMatchingSample(targetIso, sampleVal)
+        }
+        // Reset category dropdown to "All" if an "All" option exists
+        if (form.categorySelectName != null) {
+            val allOpt = form.categoryOptions.firstOrNull { (_, lbl) ->
+                val l = lbl.lowercase(Locale.ROOT)
+                l.contains("tất cả") || l.contains("tat ca") || l.contains("all") || it.first == "" || it.first == "0" || it.first == "-1"
+            }
+            if (allOpt != null) {
+                postFields[form.categorySelectName] = allOpt.first
+            }
+        }
+        if (form.submitName != null) {
+            if (form.submitName.startsWith("__LINKBTN__")) {
+                postFields["__EVENTTARGET"] = form.submitName.removePrefix("__LINKBTN__")
+                postFields["__EVENTARGUMENT"] = ""
+            } else {
+                postFields[form.submitName] = form.submitValue ?: ""
+                postFields["__EVENTTARGET"] = ""
+                postFields["__EVENTARGUMENT"] = ""
+            }
+        } else if (form.dateFields.isNotEmpty()) {
+            postFields["__EVENTTARGET"] = form.dateFields[0].first
+            postFields["__EVENTARGUMENT"] = ""
+        }
+        return postFields
+    }
+
+    private fun crawlAllPages(
+        initialHtml: String,
+        initialUrl: String,
+        cm: CookieManager,
+        prefix: String,
+        destArray: JSONArray,
+        seenHashes: HashSet<Int>,
+        warnings: JSONArray
+    ) {
+        var curHtml = initialHtml
+        var curUrl = initialUrl
+        val visitedArgs = HashSet<String>()
+        visitedArgs.add("Page\$1")
+
+        // 1. ASP.NET __doPostBack pagination (Page$2, Page$3, ...)
+        var pageCount = 1
+        while (pageCount < MAX_PAGES_PER_DAY) {
+            val f = parseAspNetForm(curHtml, curUrl)
+            val nextTarget = f.paginationTargets.firstOrNull { (_, arg) -> !visitedArgs.contains(arg) }
+                ?: break
+            visitedArgs.add(nextTarget.second)
+            pageCount++
+
+            val postFields = LinkedHashMap(f.fields)
+            postFields["__EVENTTARGET"] = nextTarget.first
+            postFields["__EVENTARGUMENT"] = nextTarget.second
+            val res = executeHttp(f.actionUrl, "POST", encodeForm(postFields), cm, curUrl)
+            if (res.code in 200..299 && res.body.isNotEmpty()) {
+                val h = res.body.hashCode()
+                if (seenHashes.add(h)) {
+                    val p = JSONObject()
+                    p.put("label", "${prefix}_p${pageCount}")
+                    p.put("url", res.finalUrl)
+                    p.put("html", res.body)
+                    destArray.put(p)
+                }
+                curHtml = res.body
+                curUrl = res.finalUrl
+            } else {
+                warnings.put("Lỗi tải trang ${nextTarget.second} (HTTP ${res.code})")
+                break
+            }
+        }
+
+        // 2. Direct link pagination (if any href pagination exists instead of postback)
+        val initialForm = parseAspNetForm(initialHtml, initialUrl)
+        var hrefCount = 0
+        for (pUrl in initialForm.paginationUrls) {
+            if (hrefCount >= MAX_PAGES_PER_DAY - 1) break
+            hrefCount++
+            val res = executeHttp(appendCacheBuster(pUrl), "GET", null, cm, initialUrl)
+            if (res.code in 200..299 && res.body.isNotEmpty()) {
+                val h = res.body.hashCode()
+                if (seenHashes.add(h)) {
+                    val p = JSONObject()
+                    p.put("label", "${prefix}_link_${hrefCount}")
+                    p.put("url", res.finalUrl)
+                    p.put("html", res.body)
+                    destArray.put(p)
+                }
+            }
+        }
+    }
+
+    private fun parseAspNetForm(html: String, baseUrl: String): FormInfo {
+        val fields = LinkedHashMap<String, String>()
+        val dateFields = ArrayList<Pair<String, String>>()
+        var submitName: String? = null
+        var submitValue: String? = null
+        var categorySelectName: String? = null
+        val categoryOptions = ArrayList<Pair<String, String>>()
+
+        // Resolve <form action="...">
+        var actionUrl = baseUrl
+        val formMatch = Regex("<form[^>]*\\baction\\s*=\\s*[\"']([^\"']*)[\"']", RegexOption.IGNORE_CASE).find(html)
+        if (formMatch != null) {
+            val rawAction = decodeHtmlEntities(formMatch.groupValues[1]).trim()
+            if (rawAction.isNotEmpty()) {
+                actionUrl = resolveUrl(baseUrl, rawAction)
+            }
+        }
+
+        // Parse <input ...>
+        val inputRegex = Regex("<input\\b([^>]*)/?>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+        for (m in inputRegex.findAll(html)) {
+            val attrs = parseTagAttrs(m.groupValues[1])
+            val name = attrs["name"] ?: continue
+            if (name.isBlank()) continue
+            val type = (attrs["type"] ?: "text").lowercase(Locale.ROOT)
+            val value = attrs["value"] ?: ""
+            val id = attrs["id"] ?: ""
+            val nLower = (name + " " + id).lowercase(Locale.ROOT)
+
+            when (type) {
+                "submit", "image" -> {
+                    val vLower = value.lowercase(Locale.ROOT)
+                    val isSearchBtn = Regex("xem|tim|search|loc|filter|view|ok|tra\\s*cuu|btnxem|btntim|btnsearch|btnloc")
+                        .containsMatchIn("$nLower $vLower")
+                    if (isSearchBtn || submitName == null) {
+                        if (isSearchBtn) {
+                            submitName = name
+                            submitValue = value
+                        } else if (submitName == null && !nLower.contains("login") && !nLower.contains("cancel")) {
+                            submitName = name
+                            submitValue = value
                         }
-                    })
+                    }
                 }
-                val row = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
+                "checkbox", "radio" -> {
+                    if (attrs.containsKey("checked")) {
+                        fields[name] = if (value.isNotEmpty()) value else "on"
+                    }
                 }
-                val kTv = TextView(this).apply {
-                    text = pair.first
-                    textSize = 12f
-                    setTextColor(colMuted)
-                    layoutParams = LinearLayout.LayoutParams(0, -2, 0.9f).apply { rightMargin = dp(8) }
+                "button", "reset", "file" -> { /* skip */ }
+                else -> {
+                    fields[name] = value
+                    val isDateField = type == "date" ||
+                        Regex("ngay|date|tungay|denngay|fromdate|todate|txtdate|txtngay|cal").containsMatchIn(nLower) ||
+                        Regex("^\\d{1,2}[/-]\\d{1,2}[/-]\\d{4}$").matches(value.trim()) ||
+                        Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(value.trim())
+                    if (isDateField && type != "hidden") {
+                        dateFields.add(Pair(name, value))
+                    }
                 }
-                val vTv = TextView(this).apply {
-                    text = pair.second
-                    textSize = 12.5f
-                    setTypeface(null, Typeface.BOLD)
-                    setTextColor(colText)
-                    gravity = Gravity.END
-                    layoutParams = LinearLayout.LayoutParams(0, -2, 1.3f)
-                }
-                row.addView(kTv)
-                row.addView(vTv)
-                tableCard.addView(row)
             }
-            root.addView(tableCard, mlp(12))
         }
 
-        // 6. Action Buttons
-        val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val copyBtn = Button(this).apply {
-            text = "📋 Sao chép Zalo"
-            isAllCaps = false
-            textSize = 13f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            background = bgBox(colBlueBtn, radiusDp = 10)
-            minHeight = 0; minimumHeight = dp(38)
-            layoutParams = LinearLayout.LayoutParams(0, dp(38), 1.3f).apply { rightMargin = dp(6) }
+        // Parse <button type="submit" ...> and ASP.NET LinkButton <a href="javascript:__doPostBack(...)">
+        if (submitName == null) {
+            val btnRegex = Regex("<button\\b([^>]*)>(.*?)</button>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+            for (bm in btnRegex.findAll(html)) {
+                val bAttrs = parseTagAttrs(bm.groupValues[1])
+                val bName = bAttrs["name"] ?: continue
+                val bText = decodeHtmlEntities(bm.groupValues[2].replace(Regex("<[^>]+>"), " ")).lowercase(Locale.ROOT)
+                val bAll = (bName + " " + (bAttrs["id"] ?: "") + " " + bText).lowercase(Locale.ROOT)
+                if (Regex("xem|tim|search|loc|filter|view|tra\\s*cuu").containsMatchIn(bAll)) {
+                    submitName = bName
+                    submitValue = bAttrs["value"] ?: ""
+                    break
+                }
+            }
         }
-        val closeBtn = Button(this).apply {
-            text = "Đóng"
-            isAllCaps = false
-            textSize = 13f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(colText)
-            background = bgBox(colCardAlt, colBorder, 1, 10)
-            minHeight = 0; minimumHeight = dp(38)
-            layoutParams = LinearLayout.LayoutParams(0, dp(38), 0.8f).apply { leftMargin = dp(4) }
+        if (submitName == null) {
+            val linkBtnRegex = Regex("<a\\b[^>]*href\\s*=\\s*['\"]javascript:__doPostBack\\s*\\(\\s*['\"]([^'\"]+)['\"]\\s*,\\s*['\"]['\"]\\s*\\)[^>]*>(.*?)</a>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+            for (lm in linkBtnRegex.findAll(html)) {
+                val lTgt = decodeHtmlEntities(lm.groupValues[1])
+                val lText = decodeHtmlEntities(lm.groupValues[2].replace(Regex("<[^>]+>"), " ")).lowercase(Locale.ROOT)
+                if (Regex("xem|tim|search|loc|filter|view|tra\\s*cuu|btnxem|btntim|btnsearch").containsMatchIn("$lTgt $lText")) {
+                    submitName = "__LINKBTN__$lTgt"
+                    submitValue = ""
+                    break
+                }
+            }
         }
-        btnRow.addView(copyBtn)
-        btnRow.addView(closeBtn)
-        root.addView(btnRow)
 
-        val dialog = AlertDialog.Builder(this).setView(scroll).create()
-        dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        // Parse <select ...> ... </select>
+        val selectRegex = Regex("<select\\b([^>]*)>(.*?)</select>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+        val optionRegex = Regex("<option\\b([^>]*)>(.*?)</option>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+        for (sm in selectRegex.findAll(html)) {
+            val sAttrs = parseTagAttrs(sm.groupValues[1])
+            val sName = sAttrs["name"] ?: continue
+            if (sName.isBlank()) continue
+            val inner = sm.groupValues[2]
+            val opts = ArrayList<Pair<String, String>>()
+            var selectedVal: String? = null
+            for (om in optionRegex.findAll(inner)) {
+                val oAttrs = parseTagAttrs(om.groupValues[1])
+                val oText = decodeHtmlEntities(om.groupValues[2].replace(Regex("<[^>]+>"), " ")).trim()
+                val oVal = oAttrs["value"] ?: oText
+                opts.add(Pair(oVal, oText))
+                if (oAttrs.containsKey("selected")) {
+                    selectedVal = oVal
+                }
+            }
+            if (selectedVal == null && opts.isNotEmpty()) {
+                selectedVal = opts[0].first
+            }
+            if (selectedVal != null) {
+                fields[sName] = selectedVal
+            }
 
-        copyBtn.setOnClickListener {
-            (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
-                .setPrimaryClip(ClipData.newPlainText("LichTau", copyLines.joinToString("\n")))
-            Toast.makeText(this, "Đã sao chép thông tin tàu", Toast.LENGTH_SHORT).show()
-            dialog.dismiss()
+            // Detect category dropdown (Arrival / Departure / Shifting)
+            val allLabels = opts.joinToString(" ") { it.second.lowercase(Locale.ROOT) }
+            if (categorySelectName == null &&
+                (allLabels.contains("vào") || allLabels.contains("vao") || allLabels.contains("cập")) &&
+                (allLabels.contains("rời") || allLabels.contains("roi"))
+            ) {
+                categorySelectName = sName
+                categoryOptions.clear()
+                categoryOptions.addAll(opts)
+            }
         }
-        closeBtn.setOnClickListener { dialog.dismiss() }
-        dialog.show()
-        dialog.window?.setLayout((resources.displayMetrics.widthPixels * 0.92f).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
+
+        // Detect ASP.NET GridView / DataPager __doPostBack pagination
+        val paginationTargets = ArrayList<Pair<String, String>>()
+        val seenTargets = HashSet<String>()
+        val pbRegex = Regex("__doPostBack\\s*\\(\\s*['\"]([^'\"]+)['\"]\\s*,\\s*['\"](Page\\$\\d+|Next|Last)['\"]\\s*\\)", RegexOption.IGNORE_CASE)
+        for (pm in pbRegex.findAll(html)) {
+            val tgt = decodeHtmlEntities(pm.groupValues[1])
+            val arg = decodeHtmlEntities(pm.groupValues[2])
+            if (arg.equals("Page\$1", ignoreCase = true)) continue
+            val key = "$tgt|$arg"
+            if (seenTargets.add(key)) {
+                paginationTargets.add(Pair(tgt, arg))
+            }
+        }
+
+        // Detect direct href pagination links (e.g. ?page=shipschedule&cat=3107&p=2)
+        val paginationUrls = ArrayList<String>()
+        val seenUrls = HashSet<String>()
+        val hrefRegex = Regex("<a\\b[^>]*\\bhref\\s*=\\s*['\"]([^'\"]*(?:[?&](?:p|pg|pagenum|pageindex)=\\d+)[^'\"]*)['\"]", RegexOption.IGNORE_CASE)
+        for (hm in hrefRegex.findAll(html)) {
+            val resolved = resolveUrl(baseUrl, decodeHtmlEntities(hm.groupValues[1]))
+            if (resolved != baseUrl && seenUrls.add(resolved)) {
+                paginationUrls.add(resolved)
+            }
+        }
+
+        return FormInfo(
+            actionUrl = actionUrl,
+            fields = fields,
+            dateFields = dateFields,
+            submitName = submitName,
+            submitValue = submitValue,
+            categorySelectName = categorySelectName,
+            categoryOptions = categoryOptions,
+            paginationTargets = paginationTargets,
+            paginationUrls = paginationUrls
+        )
     }
 
-    private fun checkOtaSilentlyIfDue() {
-        val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val lastCheck = prefs.getLong(K_LAST_OTA_CHECK, 0L)
-        if ((System.currentTimeMillis() - lastCheck) < OTA_SILENT_INTERVAL_MS) return
-
-        val repo = prefs.getString(K_REPO, DEFAULT_REPO) ?: DEFAULT_REPO
-        scope.launch(Dispatchers.IO) {
-            runCatching {
-                val res = OtaUpdater.checkForUpdate(repo)
-                prefs.edit().putLong(K_LAST_OTA_CHECK, System.currentTimeMillis()).apply()
-                if (res.optBoolean("hasUpdate", false)) {
-                    otaUrl = res.optString("apkUrl", "")
-                    otaLabel = "v${res.optString("remoteVersionName")} (${res.optInt("remoteVersionCode")})"
-                    otaNotes = res.optString("releaseNotes", "")
-                    mainHandler.post { if (isActivityAlive()) { otaBannerTv.text = "Có bản mới $otaLabel"; otaBanner.visibility = View.VISIBLE } }
-                }
+    private fun parseTagAttrs(raw: String): Map<String, String> {
+        val map = LinkedHashMap<String, String>()
+        val attrRegex = Regex("([a-zA-Z0-9_:\\-]+)(?:\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'=<>`]+)))?")
+        for (m in attrRegex.findAll(raw)) {
+            val k = m.groupValues[1].lowercase(Locale.ROOT)
+            val v = when {
+                m.groups[2] != null -> decodeHtmlEntities(m.groupValues[2])
+                m.groups[3] != null -> decodeHtmlEntities(m.groupValues[3])
+                m.groups[4] != null -> decodeHtmlEntities(m.groupValues[4])
+                else -> ""
             }
+            map[k] = v
+        }
+        return map
+    }
+
+    private fun decodeHtmlEntities(s: String): String {
+        return s.replace("&amp;", "&")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&apos;", "'")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&nbsp;", " ")
+    }
+
+    private fun resolveUrl(base: String, rel: String): String {
+        return try {
+            URL(URL(base), rel).toString()
+        } catch (_: Exception) {
+            base
         }
     }
 
-    private fun showSettingsDialog() {
-        val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val scroll = ScrollView(this)
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(14))
-            background = bgBox(colCard, colBorder, 1, 18)
+    private fun encodeForm(fields: Map<String, String>): String {
+        val sb = StringBuilder()
+        var first = true
+        for ((k, v) in fields) {
+            if (!first) sb.append('&')
+            first = false
+            sb.append(URLEncoder.encode(k, "UTF-8"))
+            sb.append('=')
+            sb.append(URLEncoder.encode(v, "UTF-8"))
         }
-        scroll.addView(root)
+        return sb.toString()
+    }
 
-        val hdrRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val hdrTitle = TextView(this).apply {
-            text = "⚙️ Cài đặt"
-            textSize = 17f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(colText)
-            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
-        }
-        val verPill = TextView(this).apply {
-            text = "v${BuildConfig.VERSION_NAME}"
-            textSize = 11f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(colAccent)
-            background = bgBox(Color.argb(35, 56, 189, 248), radiusDp = 12)
-            setPadding(dp(9), dp(3), dp(9), dp(3))
-        }
-        hdrRow.addView(hdrTitle)
-        hdrRow.addView(verPill)
-        root.addView(hdrRow, mlp(12))
-
-        val infoCard = makeDialogSectionCard()
-        infoCard.addView(TextView(this).apply {
-            text = "Thông tin ứng dụng"
-            textSize = 12f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(colText)
-        })
-        infoCard.addView(TextView(this).apply {
-            text = "Phiên bản: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}) • Phát triển: by ThanhDuy2k2"
-            textSize = 12f
-            setTextColor(colMuted)
-            setPadding(0, dp(5), 0, 0)
-        })
-        root.addView(infoCard, mlp(10))
-
-        // Highlighted ETA Color Legend Card
-        val etaLegendCard = makeDialogSectionCard()
-        etaLegendCard.addView(TextView(this).apply {
-            text = "🎨 Chú thích màu ETA"
-            textSize = 12.5f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(colText)
-            setPadding(0, 0, 0, dp(8))
-        })
-
-        fun makeLegendRow(pillText: String, pillColor: Int, desc: String): LinearLayout {
-            return LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                val pill = TextView(this@MainActivity).apply {
-                    text = pillText
-                    textSize = 11f
-                    setTypeface(null, Typeface.BOLD)
-                    setTextColor(pillColor)
-                    gravity = Gravity.CENTER
-                    background = bgBox(
-                        Color.argb(46, Color.red(pillColor), Color.green(pillColor), Color.blue(pillColor)),
-                        pillColor,
-                        1,
-                        12
-                    )
-                    setPadding(dp(8), dp(3), dp(8), dp(3))
-                    layoutParams = LinearLayout.LayoutParams(dp(92), -2).apply { rightMargin = dp(10) }
-                }
-                val descTv = TextView(this@MainActivity).apply {
-                    text = desc
-                    textSize = 12f
-                    setTextColor(colText)
-                    layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
-                }
-                addView(pill)
-                addView(descTv)
-            }
-        }
-
-        etaLegendCard.addView(makeLegendRow("ETA 08:00", colIn, "Lịch dự kiến đúng giờ (Cập / Rời / Dời)"), mlp(6))
-        etaLegendCard.addView(makeLegendRow("ETA 09:30", colYellow, "Tàu đổi giờ so với lịch ban đầu"), mlp(6))
-        etaLegendCard.addView(makeLegendRow("HỦY • 08:00", colRed, "Tàu bị hủy chuyến (gạch ngang tên)"))
-        root.addView(etaLegendCard, mlp(10))
-
-        val otaCard = makeDialogSectionCard()
-        otaCard.addView(TextView(this).apply {
-            text = "Cập nhật trực tuyến (OTA)"
-            textSize = 12f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(colText)
-        })
-        val repoInput = EditText(this).apply {
-            setText(prefs.getString(K_REPO, DEFAULT_REPO) ?: DEFAULT_REPO)
-            hint = "owner/repo"
-            isSingleLine = true
-            textSize = 12f
-            setTextColor(colText)
-            setHintTextColor(colMuted)
-            background = bgBox(colCard, colBorder, 1, 9)
-            setPadding(dp(10), dp(7), dp(10), dp(7))
-        }
-        val otaTv = TextView(this).apply {
-            text = if (otaUrl.isNotBlank()) "Có bản mới: $otaLabel\n$otaNotes"
-            else "Nhấn Kiểm tra để cập nhật phiên bản mới nhất."
-            textSize = 11.5f
-            setTextColor(colMuted)
-            setPadding(0, dp(8), 0, dp(6))
-            setLineSpacing(dp(2).toFloat(), 1f)
-        }
-        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 100; progress = 0; visibility = View.GONE
-        }
-        val btnRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(6), 0, 0)
-        }
-        val checkBtn = Button(this).apply {
-            text = "🔍 Kiểm tra"
-            isAllCaps = false
-            textSize = 12f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            background = bgBox(colBlueBtn, radiusDp = 10)
-            minHeight = 0; minimumHeight = dp(36)
-            layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f)
-        }
-        val dlBtn = Button(this).apply {
-            text = "⬇️ Tải & Cài đặt"
-            isAllCaps = false
-            textSize = 12f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            background = bgBox(colSynced, radiusDp = 10)
-            minHeight = 0; minimumHeight = dp(36)
-            visibility = if (otaUrl.isNotBlank()) View.VISIBLE else View.GONE
-            layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f).apply { leftMargin = dp(8) }
-        }
-        btnRow.addView(checkBtn); btnRow.addView(dlBtn)
-
-        otaCard.addView(repoInput, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
-        otaCard.addView(otaTv)
-        otaCard.addView(bar)
-        otaCard.addView(btnRow)
-        root.addView(otaCard, mlp(10))
-
-        val utilCard = makeDialogSectionCard()
-        utilCard.addView(TextView(this).apply {
-            text = "Nguồn dữ liệu & Tiện ích"
-            textSize = 12f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(colText)
-        })
-        val btnCv = Button(this).apply {
-            text = "🌐 Mở cổng thông tin Cảng vụ TP.HCM"
-            isAllCaps = false
-            textSize = 12f
-            setTextColor(colText)
-            background = bgBox(colCard, colBorder, 1, 9)
-            minHeight = 0; minimumHeight = dp(34)
-            layoutParams = LinearLayout.LayoutParams(-1, dp(34)).apply { topMargin = dp(8) }
-            setOnClickListener { openUrl(ShipRepository.URL_CANGVU) }
-        }
-
-        val clearCacheBtn = Button(this).apply {
-            text = "🗑 Xóa bộ nhớ đệm & Đồng bộ lại"
-            isAllCaps = false
-            textSize = 12f
-            setTextColor(colRed)
-            background = bgBox(Color.argb(24, 239, 68, 68), colRed, 1, 9)
-            minHeight = 0; minimumHeight = dp(34)
-            layoutParams = LinearLayout.LayoutParams(-1, dp(34)).apply { topMargin = dp(8) }
-        }
-        utilCard.addView(clearCacheBtn)
-        root.addView(utilCard, mlp(12))
-
-        val closeBtn = Button(this).apply {
-            text = "Đóng"
-            isAllCaps = false
-            textSize = 13f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(colText)
-            background = bgBox(colCardAlt, colBorder, 1, 10)
-            minHeight = 0; minimumHeight = dp(38)
-            layoutParams = LinearLayout.LayoutParams(-1, dp(38))
-        }
-        root.addView(closeBtn)
-
-        val dialog = AlertDialog.Builder(this).setView(scroll).create()
-        dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-
-        closeBtn.setOnClickListener { dialog.dismiss() }
-        clearCacheBtn.setOnClickListener {
-            prefs.edit().remove(K_CACHE).remove(K_TIME_HIST).apply()
-            lastSavedCacheStr = ""
-            lastSavedHistStr = ""
-            stateJson = JSONObject()
-            cachedShips = emptyList()
-            nameIndexMap.clear()
-            nameCompactMap.clear()
-            tomorrowWebProbedDate = ""
-            renderShips()
-            dialog.dismiss()
-            triggerSync()
-        }
-
-        checkBtn.setOnClickListener {
-            val repo = repoInput.text.toString().trim().ifBlank { DEFAULT_REPO }
-            prefs.edit().putString(K_REPO, repo).apply()
-            otaTv.text = "Đang kiểm tra phiên bản mới..."
-            dlBtn.visibility = View.GONE; bar.visibility = View.GONE; checkBtn.isEnabled = false
-            scope.launch(Dispatchers.IO) {
-                val hotRes = ParserConfig.refreshFromRemote(this@MainActivity, repo)
-                runOnUiThread { refreshAnnouncementBanner() }
+    private fun executeHttp(
+        urlStr: String,
+        method: String,
+        postBody: String?,
+        cookieManager: CookieManager,
+        referer: String?
+    ): HttpResult {
+        return try {
+            doHttpAttempt(urlStr, method, postBody, cookieManager, referer, false)
+        } catch (e: SSLException) {
+            // Vietnam .gov.vn sites often have intermediate certificate chain issues on Android
+            if (urlStr.contains(".gov.vn", ignoreCase = true)) {
                 try {
-                    val res = OtaUpdater.checkForUpdate(repo)
-                    prefs.edit().putLong(K_LAST_OTA_CHECK, System.currentTimeMillis()).apply()
-                    runOnUiThread {
-                        checkBtn.isEnabled = true
-                        val hotLine = if (hotRes.ok && hotRes.updated) "⚡ Đã cập nhật cấu hình mới" else ""
-                        if (res.optBoolean("hasUpdate", false)) {
-                            otaUrl = res.optString("apkUrl", "")
-                            otaLabel = "v${res.optString("remoteVersionName")} (${res.optInt("remoteVersionCode")})"
-                            otaNotes = res.optString("releaseNotes", "")
-                            otaBannerTv.text = "Có bản mới $otaLabel"; otaBanner.visibility = View.VISIBLE
-                            otaTv.text = (if (hotLine.isNotEmpty()) "$hotLine\n" else "") + "✅ Có phiên bản mới: $otaLabel\n$otaNotes"; dlBtn.visibility = View.VISIBLE
-                        } else {
-                            otaTv.text = (if (hotLine.isNotEmpty()) "$hotLine\n" else "") + "✔️ Đang dùng phiên bản mới nhất v${BuildConfig.VERSION_NAME}."
-                        }
-                    }
-                } catch (e: Throwable) {
-                    runOnUiThread {
-                        checkBtn.isEnabled = true
-                        val hotLine = if (hotRes.ok) "⚡ ${hotRes.message}\n" else ""
-                        otaTv.text = "${hotLine}⚠️ ${e.message ?: "Lỗi kiểm tra cập nhật"}"
-                    }
+                    doHttpAttempt(urlStr, method, postBody, cookieManager, referer, true)
+                } catch (e2: Exception) {
+                    HttpResult(0, urlStr, "", e2.message ?: e2.javaClass.simpleName)
                 }
+            } else {
+                HttpResult(0, urlStr, "", e.message ?: "Lỗi SSL")
             }
+        } catch (e: Exception) {
+            HttpResult(0, urlStr, "", e.message ?: e.javaClass.simpleName)
         }
-
-        dlBtn.setOnClickListener {
-            if (otaUrl.isBlank()) return@setOnClickListener
-            dlBtn.isEnabled = false; checkBtn.isEnabled = false
-            bar.visibility = View.VISIBLE; bar.progress = 5
-            otaTv.text = "Đang tải file APK..."
-            scope.launch(Dispatchers.IO) {
-                try {
-                    val file = OtaUpdater.downloadAndValidateApk(this@MainActivity, otaUrl) { pct, dlMb, totMb ->
-                        runOnUiThread { bar.progress = pct; otaTv.text = "Đang tải: $pct% ($dlMb / $totMb MB)" }
-                    }
-                    runOnUiThread {
-                        dlBtn.isEnabled = true; checkBtn.isEnabled = true
-                        if (!OtaUpdater.canInstallPackages(this@MainActivity)) {
-                            pendingApk = file
-                            otaTv.text = "🔐 Bật 'Cho phép từ nguồn này' rồi quay lại app để cài đặt."
-                            OtaUpdater.openInstallPermissionSettings(this@MainActivity)
-                        } else {
-                            bar.progress = 100
-                            val silent = OtaUpdater.installApk(this@MainActivity, file)
-                            otaTv.text = if (silent) {
-                                "✅ Đang tự động cài đặt bản mới..."
-                            } else {
-                                "✅ Đã tải xong. Đang mở trình cài đặt..."
-                            }
-                        }
-                    }
-                } catch (e: Throwable) {
-                    runOnUiThread { dlBtn.isEnabled = true; checkBtn.isEnabled = true; otaTv.text = "❌ ${e.message ?: "Lỗi tải APK"}" }
-                }
-            }
-        }
-
-        dialog.show()
-        dialog.window?.setLayout((resources.displayMetrics.widthPixels * 0.92f).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
     }
 
-    private fun openUrl(url: String) {
-        runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+    private fun doHttpAttempt(
+        urlStr: String,
+        method: String,
+        postBody: String?,
+        cookieManager: CookieManager,
+        referer: String?,
+        allowGovSslFallback: Boolean
+    ): HttpResult {
+        var currentUrl = urlStr
+        var currentMethod = method
+        var currentBody = postBody
+        var redirects = 0
+
+        while (redirects < 6) {
+            val url = URL(currentUrl)
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                useCaches = false
+                defaultUseCaches = false
+                connectTimeout = 20000
+                readTimeout = 25000
+                requestMethod = currentMethod
+                setRequestProperty("User-Agent", USER_AGENT)
+                setRequestProperty("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
+                setRequestProperty("Accept-Language", "vi-VN,vi;q=0.9,en-US;q=0.8")
+                setRequestProperty("Accept-Encoding", "gzip")
+                setRequestProperty("Cache-Control", "no-cache, no-store, must-revalidate")
+                setRequestProperty("Pragma", "no-cache")
+                if (!referer.isNullOrBlank()) {
+                    setRequestProperty("Referer", referer)
+                }
+            }
+
+            if (allowGovSslFallback && conn is HttpsURLConnection) {
+                val trustAll = arrayOf<TrustManager>(object : X509TrustManager {
+                    override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {}
+                    override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {}
+                    override fun getAcceptedIssuers(): Array<X509Certificate> = arrayOf()
+                })
+                val sc = SSLContext.getInstance("TLS")
+                sc.init(null, trustAll, SecureRandom())
+                conn.sslSocketFactory = sc.socketFactory
+                conn.hostnameVerifier = HostnameVerifier { _, _ -> true }
+            }
+
+            // Attach session cookies
+            val uri = URI(currentUrl)
+            val cookies = cookieManager.cookieStore.get(uri)
+            if (cookies.isNotEmpty()) {
+                val cookieHeader = cookies.joinToString("; ") { "${it.name}=${it.value}" }
+                conn.setRequestProperty("Cookie", cookieHeader)
+            }
+
+            if (currentMethod == "POST" && currentBody != null) {
+                val bytes = currentBody.toByteArray(Charsets.UTF_8)
+                conn.doOutput = true
+                conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+                conn.setRequestProperty("Content-Length", bytes.size.toString())
+                conn.outputStream.use { os ->
+                    os.write(bytes)
+                    os.flush()
+                }
+            }
+
+            val code = conn.responseCode
+
+            // Save returned cookies
+            val headerFields = conn.headerFields
+            val setCookies = headerFields["Set-Cookie"] ?: headerFields["set-cookie"]
+            if (setCookies != null) {
+                for (sc in setCookies) {
+                    try {
+                        for (c in HttpCookie.parse(sc)) {
+                            cookieManager.cookieStore.add(uri, c)
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+
+            if (code in listOf(301, 302, 303, 307, 308)) {
+                val loc = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (loc.isNullOrBlank()) {
+                    return HttpResult(code, currentUrl, "", "Redirect không có Location")
+                }
+                currentUrl = resolveUrl(currentUrl, loc)
+                if (code == 301 || code == 302 || code == 303) {
+                    currentMethod = "GET"
+                    currentBody = null
+                }
+                redirects++
+                continue
+            }
+
+            val rawStream: InputStream? = if (code in 200..299) conn.inputStream else conn.errorStream
+            val bodyBytes = if (rawStream != null) {
+                val isGzip = (conn.contentEncoding ?: "").contains("gzip", ignoreCase = true)
+                val stream = if (isGzip) GZIPInputStream(rawStream) else rawStream
+                stream.use { readAllBytes(it) }
+            } else {
+                ByteArray(0)
+            }
+            val contentType = conn.contentType ?: ""
+            conn.disconnect()
+
+            val charset = detectCharset(contentType, bodyBytes)
+            val bodyStr = String(bodyBytes, charset)
+            return HttpResult(code, currentUrl, bodyStr, if (code in 200..299) null else "HTTP $code")
+        }
+
+        return HttpResult(0, currentUrl, "", "Quá nhiều lần chuyển hướng")
+    }
+
+    private fun readAllBytes(input: InputStream): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        while (true) {
+            val n = input.read(buf)
+            if (n <= 0) break
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
+    private fun detectCharset(contentType: String, bytes: ByteArray): Charset {
+        val m = Regex("charset\\s*=\\s*([a-zA-Z0-9_\\-]+)", RegexOption.IGNORE_CASE).find(contentType)
+        if (m != null) {
+            try {
+                return Charset.forName(m.groupValues[1])
+            } catch (_: Exception) {
+            }
+        }
+        val head = String(bytes, 0, minOf(bytes.size, 2048), Charsets.ISO_8859_1)
+        val metaMatch = Regex("charset\\s*=\\s*[\"']?([a-zA-Z0-9_\\-]+)", RegexOption.IGNORE_CASE).find(head)
+        if (metaMatch != null) {
+            try {
+                return Charset.forName(metaMatch.groupValues[1])
+            } catch (_: Exception) {
+            }
+        }
+        return Charsets.UTF_8
     }
 }
