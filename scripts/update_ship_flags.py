@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Đồng bộ cộng dồn danh bạ quốc tịch tàu (ship_flags.json) từ Cảng vụ Hàng hải TP.HCM
-cho kho GitHub LichTauTPHCM và app AI Điều Độ Sà Lan (v5.6.6+).
+cho kho GitHub LichTauTPHCM và app AI Điều Độ Sà Lan (v5.6.6+ • Rev 1.1).
 
 Chỉ dùng thư viện chuẩn Python 3 (không cần pip install).
 Chỉ thêm mới / cập nhật từ dữ liệu đọc được; KHÔNG xóa tàu cũ đã lưu.
@@ -507,4 +507,184 @@ def load_existing(path: Path) -> Dict:
             if isinstance(data, dict):
                 return data
         except Exception as exc:
-            print(f"[WARN] Không đ
+            print(f"[WARN] Không đọc được {path} hiện tại ({exc}), khởi tạo mới.")
+    return {
+        "version": "1.0",
+        "updated_at": "",
+        "notes": (
+            "Danh bạ quốc tịch tàu đồng bộ tự động từ Cảng vụ Hàng hải TP.HCM "
+            "(vn = Tàu Việt Nam, foreign = Tàu nước ngoài). Thêm \"manual\": true để khóa chỉnh sửa thủ công."
+        ),
+        "vn_prefixes": list(DEFAULT_VN_PREFIXES),
+        "imos": {},
+        "ships": {},
+    }
+
+
+def merge_entries(existing: Dict, entries: List[Dict[str, str]]) -> Tuple[Dict, int, int]:
+    ships_out = dict(existing.get("ships") or {})
+    imos_out = dict(existing.get("imos") or {})
+    added = 0
+    updated = 0
+
+    for item in entries:
+        key = item["key"]
+        new_rec = {"flag": item["flag"], "country": item["country"]}
+
+        prev = ships_out.get(key)
+        if prev is None:
+            ships_out[key] = new_rec
+            added += 1
+        elif isinstance(prev, dict) and not prev.get("manual"):
+            prev_flag = prev.get("flag")
+            prev_country = prev.get("country") or ""
+            if prev_flag != new_rec["flag"] or (not prev_country and new_rec["country"]):
+                ships_out[key] = {
+                    "flag": new_rec["flag"],
+                    "country": new_rec["country"] or prev_country,
+                }
+                updated += 1
+
+        imo = item.get("imo") or ""
+        if len(imo) == 7:
+            prev_i = imos_out.get(imo)
+            if prev_i is None:
+                imos_out[imo] = dict(new_rec)
+                if prev is not None:
+                    added += 1
+            elif isinstance(prev_i, dict) and not prev_i.get("manual"):
+                if prev_i.get("flag") != new_rec["flag"] or (not prev_i.get("country") and new_rec["country"]):
+                    imos_out[imo] = {
+                        "flag": new_rec["flag"],
+                        "country": new_rec["country"] or (prev_i.get("country") or ""),
+                    }
+                    updated += 1
+
+    merged = {
+        "version": str(existing.get("version") or "1.0"),
+        "updated_at": existing.get("updated_at") or "",
+        "notes": existing.get("notes") or (
+            "Danh bạ quốc tịch tàu đồng bộ tự động từ Cảng vụ Hàng hải TP.HCM "
+            "(vn = Tàu Việt Nam, foreign = Tàu nước ngoài). Thêm \"manual\": true để khóa chỉnh sửa thủ công."
+        ),
+        "vn_prefixes": existing.get("vn_prefixes") or list(DEFAULT_VN_PREFIXES),
+        "imos": {k: imos_out[k] for k in sorted(imos_out.keys())},
+        "ships": {k: ships_out[k] for k in sorted(ships_out.keys())},
+    }
+    return merged, added, updated
+
+
+def parse_json_payload(raw_text: str) -> List[Dict[str, str]]:
+    data = json.loads(raw_text)
+    entries: List[Dict[str, str]] = []
+
+    def ingest_list(items):
+        if not isinstance(items, list):
+            return
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            nm = it.get("name") or it.get("shipName") or it.get("ship_name") or it.get("vessel") or it.get("ten_tau") or ""
+            fl = (
+                it.get("flag") or it.get("flagType") or it.get("quoc_tich")
+                or it.get("quocTich") or it.get("nationality") or it.get("country")
+                or (it.get("spec") or {}).get("flag")
+                or (it.get("details") or {}).get("flag")
+                or ""
+            )
+            imo = str(it.get("imo") or it.get("IMO") or (it.get("spec") or {}).get("imo") or "")
+            mmsi = str(it.get("mmsi") or it.get("MMSI") or (it.get("spec") or {}).get("mmsi") or "")
+            key = normalize_ship_key(nm)
+            if not is_valid_ship_name(key):
+                continue
+            cls = classify_flag(str(fl), mmsi)
+            if not cls:
+                continue
+            imo_digits = re.sub(r"\D", "", imo)
+            entries.append({
+                "key": key,
+                "flag": cls["flag"],
+                "country": cls["country"],
+                "imo": imo_digits if len(imo_digits) == 7 else "",
+            })
+
+    if isinstance(data, list):
+        ingest_list(data)
+    elif isinstance(data, dict):
+        for k in ("ships", "vessels", "data", "arrivals", "departures", "movements"):
+            val = data.get(k)
+            if isinstance(val, list):
+                ingest_list(val)
+            elif k == "ships" and isinstance(val, dict):
+                for sk, sv in val.items():
+                    key = normalize_ship_key(sk)
+                    if not is_valid_ship_name(key):
+                        continue
+                    fl = sv if isinstance(sv, str) else (sv.get("flag") or sv.get("country") or "")
+                    cls = classify_flag(str(fl), "")
+                    if cls:
+                        entries.append({"key": key, "flag": cls["flag"], "country": cls["country"], "imo": ""})
+    return entries
+
+
+def main() -> int:
+    existing = load_existing(OUTPUT_PATH)
+    all_entries: List[Dict[str, str]] = []
+    any_fetch_ok = False
+
+    for url in SOURCE_URLS:
+        print(f"[INFO] Đang tải: {url}")
+        try:
+            body = fetch_url(url)
+            any_fetch_ok = True
+        except Exception as exc:
+            print(f"[WARN] Không tải được {url}: {exc}")
+            continue
+
+        stripped = body.lstrip()
+        if stripped.startswith(("{", "[")):
+            try:
+                parsed = parse_json_payload(body)
+                print(f"[INFO] Đọc JSON xong: {len(parsed)} dòng hợp lệ.")
+                all_entries.extend(parsed)
+                continue
+            except Exception as exc:
+                print(f"[WARN] Dữ liệu giống JSON nhưng parse lỗi: {exc}")
+
+        parsed, stats = parse_html_tables(body)
+        print(
+            f"[INFO] Trang '{stats['title']}' | Bảng: {stats['tables_total']} tổng, "
+            f"{stats['tables_matched']} khớp tiêu đề Tên tàu/Quốc tịch, "
+            f"{stats['rows_parsed']} dòng tàu đọc được."
+        )
+        all_entries.extend(parsed)
+
+    if not any_fetch_ok:
+        print("[WARN] Nguồn lỗi mạng/chặn IP. Giữ nguyên ship_flags.json cũ.")
+        return 0
+
+    if not all_entries:
+        print("[WARN] Không khớp dòng tàu/quốc tịch nào (trang có thể tải bằng JS hoặc đổi tên cột). Giữ nguyên ship_flags.json cũ.")
+        return 0
+
+    merged, added, updated = merge_entries(existing, all_entries)
+    if added == 0 and updated == 0 and OUTPUT_PATH.exists():
+        print(f"[INFO] Không có tàu mới hoặc thay đổi cờ. Tổng đang lưu: {len(merged['ships'])} tàu, {len(merged['imos'])} IMO.")
+        return 0
+
+    vn_today = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=7)).strftime("%Y-%m-%d")
+    merged["updated_at"] = vn_today
+    OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
+    OUTPUT_PATH.write_text(
+        json.dumps(merged, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    print(
+        f"[OK] Đã ghi {OUTPUT_PATH}: +{added} mới, ~{updated} cập nhật | "
+        f"Tổng {len(merged['ships'])} tàu, {len(merged['imos'])} IMO ({vn_today})."
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
