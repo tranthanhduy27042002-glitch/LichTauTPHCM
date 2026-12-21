@@ -18,7 +18,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.appcompat.app.AppCompatActivity
+import android.app.Activity
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -47,7 +47,7 @@ import javax.net.ssl.SSLException
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
 
-class MainActivity : AppCompatActivity() {
+class MainActivity : Activity() {
 
     private lateinit var webView: WebView
     private val syncExecutor = Executors.newSingleThreadExecutor()
@@ -88,7 +88,9 @@ class MainActivity : AppCompatActivity() {
         settings.allowContentAccess = true
         settings.builtInZoomControls = false
         settings.displayZoomControls = false
-        settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+        }
 
         webView.clearCache(true)
         webView.webChromeClient = WebChromeClient()
@@ -176,21 +178,22 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun getAppInfo(): String {
             val obj = JSONObject()
+            val pkg = this@MainActivity.packageName
             try {
-                val pInfo = packageManager.getPackageInfo(packageName, 0)
-                val vCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val pInfo = this@MainActivity.packageManager.getPackageInfo(pkg, 0)
+                val vCode: Long = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     pInfo.longVersionCode
                 } else {
                     @Suppress("DEPRECATION")
                     pInfo.versionCode.toLong()
                 }
-                obj.put("packageName", packageName)
+                obj.put("packageName", pkg)
                 obj.put("versionName", pInfo.versionName ?: "5.0.0")
                 obj.put("versionCode", vCode)
             } catch (_: Exception) {
-                obj.put("packageName", packageName)
+                obj.put("packageName", pkg)
                 obj.put("versionName", "5.0.0")
-                obj.put("versionCode", 500)
+                obj.put("versionCode", 500L)
             }
             return obj.toString()
         }
@@ -494,9 +497,9 @@ class MainActivity : AppCompatActivity() {
         }
         // Reset category dropdown to "All" if an "All" option exists
         if (form.categorySelectName != null) {
-            val allOpt = form.categoryOptions.firstOrNull { (_, lbl) ->
+            val allOpt = form.categoryOptions.firstOrNull { (optVal, lbl) ->
                 val l = lbl.lowercase(Locale.ROOT)
-                l.contains("tất cả") || l.contains("tat ca") || l.contains("all") || it.first == "" || it.first == "0" || it.first == "-1"
+                l.contains("tất cả") || l.contains("tat ca") || l.contains("all") || optVal == "" || optVal == "0" || optVal == "-1"
             }
             if (allOpt != null) {
                 postFields[form.categorySelectName] = allOpt.first
