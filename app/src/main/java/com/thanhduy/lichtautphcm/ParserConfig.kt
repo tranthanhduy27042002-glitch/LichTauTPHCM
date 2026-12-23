@@ -53,7 +53,7 @@ object ParserConfig {
 
     fun defaultRules(): Rules {
         return Rules(
-            rulesVersion = "5.2.4-local",
+            rulesVersion = "5.2.5-local",
             announcement = "",
             autoSyncMinutes = 15,
             sortMode = "az",

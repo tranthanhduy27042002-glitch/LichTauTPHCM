@@ -707,12 +707,23 @@ object ShipRepository {
             val nameLow = name.lowercase(viLocale).trim()
             if (name.length < 2 || skipNames.any { nameLow == it } || name.matches(digitsOnlyRegex)) continue
 
+            val pobTime = if (moveType == "in") {
+                extractNormalizedTime(cleanJsonString(row, "ngay_roi").ifBlank { cleanJsonString(row, "gio_roi") })
+            } else {
+                ""
+            }
             val rawPrimaryTime = when (moveType) {
                 "in" -> cleanJsonString(row, "ngay_den").ifBlank { cleanJsonString(row, "gio_den") }
                 "out" -> cleanJsonString(row, "ngay_roi").ifBlank { cleanJsonString(row, "gio_roi") }
                 else -> cleanJsonString(row, "ngay_doi")
             }
-            val timeStr = extractNormalizedTime(rawPrimaryTime).ifBlank { extractNormalizedTime(ngaysosanh) }
+            val primaryExtracted = extractNormalizedTime(rawPrimaryTime)
+            val fallbackNs = extractNormalizedTime(ngaysosanh)
+            val timeStr = when {
+                primaryExtracted.isNotEmpty() -> primaryExtracted
+                moveType == "in" && pobTime.isNotEmpty() && fallbackNs == pobTime -> ""
+                else -> fallbackNs
+            }
             val sortMin = extractSortMinutes(timeStr)
 
             val cauPhao = cleanJsonString(row, "cau_phao").ifBlank { cleanJsonString(row, "ten_cang") }
@@ -746,7 +757,6 @@ object ShipRepository {
             val cargoQty = cleanJsonNumberRaw(row, "sl_hang_hoa")
             val imo = cleanJsonNumberRaw(row, "imo")
             val mmsi = cleanJsonNumberRaw(row, "mmsi")
-            val pobTime = if (moveType == "in") extractNormalizedTime(cleanJsonString(row, "ngay_roi")) else ""
             val plannedDepDate = cleanJsonString(row, "ngay_di")
             val plannedDepTime = extractNormalizedTime(cleanJsonString(row, "gio_di"))
 
@@ -761,8 +771,8 @@ object ShipRepository {
                 if (grt.isNotEmpty()) put("Dung tích (GRT)", grt)
                 when (moveType) {
                     "in" -> {
-                        if (timeStr.isNotEmpty()) put("Dự kiến đến (ETA)", "$timeStr (${formatDateFull(targetDateKey)})")
-                        if (pobTime.isNotEmpty()) put("Rời VT (POB)", pobTime)
+                        if (timeStr.isNotEmpty()) put("Dự kiến đến VT", timeStr)
+                        if (pobTime.isNotEmpty()) put("Thời gian rời VT", pobTime)
                         if (route.isNotEmpty()) put("Vị trí neo đậu", route)
                     }
                     "out" -> {
@@ -801,6 +811,7 @@ object ShipRepository {
                 put("typeExplicit", true)
                 put("name", name)
                 put("time", timeStr)
+                put("leaveVtTime", pobTime)
                 put("oldTime", "")
                 put("oldDateKey", "")
                 put("newDateKey", "")
@@ -851,7 +862,7 @@ object ShipRepository {
                 areRoutesCompatible(cand.optString("route"), apiRoute)
             }
             if (match != null) {
-                for (field in listOf("loa", "draft", "dwt", "grt", "spec", "channel", "agency", "flag", "callsign", "route")) {
+                for (field in listOf("loa", "draft", "dwt", "grt", "spec", "channel", "agency", "flag", "callsign", "route", "leaveVtTime")) {
                     if (match.optString(field).isBlank() && api.optString(field).isNotBlank()) {
                         match.put(field, api.optString(field))
                     }
@@ -1184,7 +1195,7 @@ object ShipRepository {
             winner.put("time", loseTime)
             winner.put("sortMinutes", extractSortMinutes(loseTime))
         }
-        for (field in listOf("loa", "draft", "dwt", "grt")) {
+        for (field in listOf("loa", "draft", "dwt", "grt", "leaveVtTime")) {
             if (winner.optString(field).isBlank() && loser.optString(field).isNotBlank()) {
                 winner.put(field, loser.optString(field))
             }
@@ -3519,6 +3530,7 @@ object ShipRepository {
 
                 val timeInfo = extractRowTimeInfo(alignedHeaders, rawCells, finalType, gridRow.struckCols)
                 val time = timeInfo.time
+                val leaveVtTime = extractLeaveVtTime(alignedHeaders, rawCells, finalType)
 
                 val rawNoteCell = pickField(alignedHeaders, rawCells, listOf("ghi chú", "trạng thái", "tình trạng", "diễn giải", "note", "remark", "status")) ?: ""
                 val noteLower = rawNoteCell.lowercase(viLocale)
@@ -3561,6 +3573,7 @@ object ShipRepository {
                     put("typeExplicit", explicitType != null)
                     put("name", name)
                     put("time", finalTimeStr)
+                    put("leaveVtTime", leaveVtTime)
                     put("oldTime", finalOldTimeStr)
                     put("oldDateKey", finalOldDateStr)
                     put("newDateKey", finalNewDateStr)
@@ -3685,6 +3698,26 @@ object ShipRepository {
         return null
     }
 
+    private fun extractLeaveVtTime(
+        headers: List<String>,
+        cells: List<String>,
+        moveType: String
+    ): String {
+        if (moveType != "in") return ""
+        val leaveKeys = listOf("thời gian rời vt", "giờ rời vt", "rời vt", "rời vũng tàu", "pob")
+        for (kw in leaveKeys) {
+            for (i in headers.indices) {
+                if (i >= cells.size) break
+                val h = headers[i].lowercase(viLocale)
+                if (h.contains(kw)) {
+                    val parsed = parseTimeCell(cells[i].trim(), false)
+                    if (parsed != null && parsed.time.isNotBlank()) return parsed.time
+                }
+            }
+        }
+        return ""
+    }
+
     private fun extractRowTimeInfo(
         headers: List<String>,
         cells: List<String>,
@@ -3694,15 +3727,18 @@ object ShipRepository {
         val preferred = when (moveType) {
             "out" -> listOf("giờ rời", "thời gian rời", "dự kiến rời", "ngày rời", "giờ ra", "etd")
             "move" -> listOf("giờ dời", "thời gian di chuyển", "giờ di chuyển", "ngày dời", "giờ chuyển")
-            else -> listOf("giờ vào", "giờ đến", "dự kiến đến", "đến vt", "vào cầu", "cập cầu", "eta")
+            else -> listOf("dự kiến đến vt", "dự kiến đến", "đến vt", "giờ vào", "giờ đến", "vào cầu", "cập cầu", "eta")
         }
         val excludedTimeHeaders = when (moveType) {
-            "in" -> listOf("rời cảng", "giờ rời cảng", "thời gian rời cảng", "ngày đi", "giờ đi", "etd")
-            "out" -> listOf("giờ đến", "giờ vào", "vào cầu", "eta")
-            "move" -> listOf("rời cảng", "thời gian rời cảng")
+            "in" -> listOf(
+                "rời vt", "rời vũng tàu", "thời gian rời", "giờ rời",
+                "rời cảng", "ngày đi", "giờ đi", "pob", "etd"
+            )
+            "out" -> listOf("dự kiến đến", "đến vt", "giờ đến", "giờ vào", "vào cầu", "cập cầu", "eta")
+            "move" -> listOf("đến vt", "rời vt", "rời cảng", "thời gian rời cảng", "dự kiến đến", "ngày đi", "giờ đi")
             else -> emptyList()
         }
-        val timeKeywords = preferred + listOf("giờ", "gio", "t.g", "tg", "t/g", "thời gian", "pob", "eta", "etd", "lúc", "dự kiến", "khởi hành", "thực hiện")
+        val timeKeywords = preferred + listOf("giờ", "gio", "t.g", "tg", "t/g", "thời gian", "lúc", "dự kiến", "khởi hành", "thực hiện")
 
         for (kw in timeKeywords) {
             for (i in headers.indices) {

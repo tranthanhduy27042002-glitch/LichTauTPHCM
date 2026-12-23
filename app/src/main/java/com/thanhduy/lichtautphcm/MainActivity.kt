@@ -63,8 +63,8 @@ class MainActivity : Activity() {
 
     private companion object {
         const val PREFS = "lich_tau_prefs"
-        const val K_CACHE = "ship_cache_v32"
-        const val K_TIME_HIST = "ship_time_hist_v6"
+        const val K_CACHE = "ship_cache_v33"
+        const val K_TIME_HIST = "ship_time_hist_v7"
         const val K_LAST_OTA_CHECK = "last_ota_check_ms"
         const val K_REPO = "ota_repo_v1"
         const val K_LIGHT = "light_theme_v1"
@@ -874,8 +874,8 @@ class MainActivity : Activity() {
         val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         // Clean up any legacy cache keys on upgrade
         val ed = prefs.edit()
-        for (v in 1..31) ed.remove("ship_cache_v$v")
-        for (hv in 1..5) ed.remove("ship_time_hist_v$hv")
+        for (v in 1..32) ed.remove("ship_cache_v$v")
+        for (hv in 1..6) ed.remove("ship_time_hist_v$hv")
         ed.apply()
 
         val raw = prefs.getString(K_CACHE, null)
@@ -988,6 +988,22 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun resolveLeaveVtTimeForShip(ship: JSONObject): String {
+        val direct = ship.optString("leaveVtTime").trim()
+        if (direct.isNotBlank()) return direct
+        val details = ship.optJSONObject("details") ?: return ""
+        val keys = details.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val low = k.lowercase(Locale("vi", "VN"))
+            if (low.contains("rời vt") || low.contains("rời vũng tàu") || low.contains("pob")) {
+                val v = details.optString(k).trim()
+                if (v.isNotBlank()) return v
+            }
+        }
+        return ""
+    }
+
     private fun applyTimeChangeTracking(data: JSONObject) {
         val arr = data.optJSONArray("ships") ?: return
         val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -998,6 +1014,8 @@ class MainActivity : Activity() {
 
         val histRaw = prefs.getString(K_TIME_HIST, null)
         val oldHist = runCatching { if (!histRaw.isNullOrBlank()) JSONObject(histRaw) else JSONObject() }.getOrDefault(JSONObject())
+        // Immutable snapshot of previous sync history (NEVER read from newHist while writing in the same loop!)
+        val prevHist = JSONObject()
         val newHist = JSONObject()
 
         val oldKeys = oldHist.keys()
@@ -1010,18 +1028,22 @@ class MainActivity : Activity() {
                     allowedDates.contains(rec.optString("newDateKey"))
                 )
             if (keepByPrefix || keepByXday) {
-                newHist.put(k, rec)
+                prevHist.put(k, rec)
+                newHist.put(k, JSONObject(rec.toString()))
             }
         }
 
         val presentDayKeys = HashSet<String>()
+        val dayKeyCounts = HashMap<String, Int>()
         for (i in 0 until arr.length()) {
             val s = arr.optJSONObject(i) ?: continue
             val dk = s.optString("dateKey")
             val tp = s.optString("type", "in")
             val cn = s.optString("canonKey").ifBlank { ShipRepository.canonicalShipKey(s.optString("name")) }
             if (dk.isNotBlank() && cn.isNotBlank()) {
-                presentDayKeys.add("$dk|$tp|$cn")
+                val key = "$dk|$tp|$cn"
+                presentDayKeys.add(key)
+                dayKeyCounts[key] = (dayKeyCounts[key] ?: 0) + 1
             }
         }
 
@@ -1034,12 +1056,14 @@ class MainActivity : Activity() {
             val canon = ship.optString("canonKey").ifBlank { ShipRepository.canonicalShipKey(ship.optString("name")) }
             val curTime = ship.optString("time").trim()
             val curRoute = ship.optString("route").trim()
+            val curLeaveVt = resolveLeaveVtTimeForShip(ship)
             if (dateKey.isBlank() || canon.isBlank() || curTime.isBlank()) continue
 
             val dayKey = "$dateKey|$type|$canon"
             val xdayKey = "xday|$type|$canon"
-            val prevRec = newHist.optJSONObject(dayKey)
-            val prevXRec = newHist.optJSONObject(xdayKey)
+            val isMultiTripSameDay = (dayKeyCounts[dayKey] ?: 0) > 1
+            val prevRec = prevHist.optJSONObject(dayKey)
+            val prevXRec = prevHist.optJSONObject(xdayKey)
             if (curTime == "00:00" && prevRec == null && !ship.optBoolean("isRescheduled", false)) continue
 
             var oldTimeVal = ship.optString("oldTime").trim()
@@ -1047,9 +1071,22 @@ class MainActivity : Activity() {
             var newDateVal = ship.optString("newDateKey").trim()
             var changed = ship.optBoolean("isRescheduled", false)
 
-            if (prevRec != null) {
+            // Guard: NEVER confuse "Dự kiến đến VT" (e.g. 06:00) vs "Thời gian rời VT" (e.g. 13:00) as a reschedule!
+            fun isLeaveVtConfusion(aTime: String, bTime: String, prevLeaveVt: String): Boolean {
+                if (type != "in" || aTime.isBlank() || bTime.isBlank()) return false
+                if (curLeaveVt.isNotBlank() && ((aTime == curLeaveVt && bTime == curTime) || (bTime == curLeaveVt && aTime == curTime))) {
+                    return true
+                }
+                if (prevLeaveVt.isNotBlank() && (aTime == prevLeaveVt || bTime == prevLeaveVt)) {
+                    return true
+                }
+                return false
+            }
+
+            if (!isMultiTripSameDay && prevRec != null) {
                 val prevTime = prevRec.optString("lastTime", "").trim()
                 val prevRoute = prevRec.optString("route", "").trim()
+                val prevLeaveVt = prevRec.optString("leaveVtTime", "").trim()
                 val wasChanged = prevRec.optBoolean("changed", false)
                 val storedOldTime = prevRec.optString("oldTime", "").trim()
                 val storedOldDate = prevRec.optString("oldDateKey", "").trim()
@@ -1058,26 +1095,36 @@ class MainActivity : Activity() {
 
                 if (sameBerth) {
                     if (prevTime.isNotBlank() && prevTime != curTime) {
-                        changed = true
-                        oldTimeVal = storedOldTime.ifBlank { prevTime }
-                        if (oldDateVal.isBlank()) oldDateVal = storedOldDate.ifBlank { dateKey }
-                        newDateVal = ""
+                        if (!isLeaveVtConfusion(prevTime, curTime, prevLeaveVt)) {
+                            val candidateOld = if (storedOldTime.isNotBlank() && !isLeaveVtConfusion(storedOldTime, curTime, prevLeaveVt)) {
+                                storedOldTime
+                            } else {
+                                prevTime
+                            }
+                            if (candidateOld != curTime) {
+                                changed = true
+                                oldTimeVal = candidateOld
+                                if (oldDateVal.isBlank()) oldDateVal = storedOldDate.ifBlank { dateKey }
+                                newDateVal = ""
+                            }
+                        }
                     } else if (wasChanged || changed) {
-                        changed = true
-                        if (oldTimeVal.isBlank()) oldTimeVal = storedOldTime
-                        if (oldDateVal.isBlank()) oldDateVal = storedOldDate
-                        if (newDateVal.isBlank()) newDateVal = storedNewDate
+                        if (!isLeaveVtConfusion(storedOldTime, curTime, prevLeaveVt)) {
+                            changed = true
+                            if (oldTimeVal.isBlank()) oldTimeVal = storedOldTime
+                            if (oldDateVal.isBlank()) oldDateVal = storedOldDate
+                            if (newDateVal.isBlank()) newDateVal = storedNewDate
+                        } else {
+                            changed = false
+                            oldTimeVal = ""
+                        }
                     }
                 }
-                // If berth changed completely (e.g. SITV -> TAN.T.2), it is a separate port call, NOT a reschedule!
-            } else if (prevXRec != null && !changed) {
-                // Cross-day reschedule ONLY when:
-                // 1) Ship disappeared from prevDate and now appears on dateKey (prevDate != dateKey)
-                // 2) Same berth/terminal (prevents SITV on 16/12 triggering false reschedule for TAN.T.2 on 17/12!)
-                // 3) Previous time was afternoon/evening (>= 12:00) moving to next day (not a 01:00 ship already berthed!)
+            } else if (!isMultiTripSameDay && prevXRec != null && !changed) {
                 val prevDate = prevXRec.optString("lastDateKey", "").trim()
                 val prevTime = prevXRec.optString("lastTime", "").trim()
                 val prevRoute = prevXRec.optString("route", "").trim()
+                val prevLeaveVt = prevXRec.optString("leaveVtTime", "").trim()
                 val prevPresentNow = prevDate.isNotBlank() && presentDayKeys.contains("$prevDate|$type|$canon")
                 val sameBerth = ShipRepository.areRoutesCompatible(prevRoute, curRoute)
                 val prevMin = ShipRepository.extractSortMinutes(prevTime)
@@ -1090,13 +1137,23 @@ class MainActivity : Activity() {
                     (prevDate > dateKey && prevMin in 0..360 && curMin in 1080..1439 && circularShift <= 360)
 
                 if (prevDate.isNotBlank() && prevDate != dateKey && !prevPresentNow &&
-                    prevTime.isNotBlank() && sameBerth && plausibleRollover
+                    prevTime.isNotBlank() && sameBerth && plausibleRollover &&
+                    !isLeaveVtConfusion(prevTime, curTime, prevLeaveVt)
                 ) {
                     changed = true
                     oldTimeVal = prevXRec.optString("oldTime").trim().ifBlank { prevTime }
                     oldDateVal = prevXRec.optString("oldDateKey").trim().ifBlank { prevDate }
                     newDateVal = dateKey
                 }
+            }
+
+            if (changed && oldTimeVal.isNotBlank() && isLeaveVtConfusion(oldTimeVal, curTime, "")) {
+                changed = false
+                oldTimeVal = ""
+                oldDateVal = ""
+                newDateVal = ""
+                ship.put("isRescheduled", false)
+                ship.put("oldTime", "")
             }
 
             if (changed) {
@@ -1113,21 +1170,25 @@ class MainActivity : Activity() {
                 ship.put("newDateKey", span.newDateKey)
                 ship.put("isCrossDay", span.isCrossDay)
 
-                val rec = JSONObject().apply {
-                    put("lastDateKey", dateKey)
-                    put("lastTime", curTime)
-                    put("route", curRoute)
-                    put("oldTime", oldTimeVal)
-                    put("oldDateKey", span.oldDateKey)
-                    put("newDateKey", span.newDateKey)
-                    put("changed", true)
+                if (!isMultiTripSameDay) {
+                    val rec = JSONObject().apply {
+                        put("lastDateKey", dateKey)
+                        put("lastTime", curTime)
+                        put("leaveVtTime", curLeaveVt)
+                        put("route", curRoute)
+                        put("oldTime", oldTimeVal)
+                        put("oldDateKey", span.oldDateKey)
+                        put("newDateKey", span.newDateKey)
+                        put("changed", true)
+                    }
+                    newHist.put(dayKey, rec)
+                    newHist.put(xdayKey, JSONObject(rec.toString()))
                 }
-                newHist.put(dayKey, rec)
-                newHist.put(xdayKey, JSONObject(rec.toString()))
-            } else {
+            } else if (!isMultiTripSameDay) {
                 val rec = JSONObject().apply {
                     put("lastDateKey", dateKey)
                     put("lastTime", curTime)
+                    put("leaveVtTime", curLeaveVt)
                     put("route", curRoute)
                     put("oldTime", "")
                     put("oldDateKey", dateKey)
@@ -2072,9 +2133,11 @@ class MainActivity : Activity() {
 
             val channel = ship.optString("channel").trim()
             val agency = ship.optString("agency").trim()
+            val leaveVt = if (type == "in") resolveLeaveVtTimeForShip(ship) else ""
             val subLines = mutableListOf<String>()
             if (spec.isNotBlank()) subLines.add("📏 $spec")
             val extraParts = mutableListOf<String>()
+            if (leaveVt.isNotBlank() && leaveVt != timeStr) extraParts.add("Rời VT: $leaveVt")
             if (channel.isNotBlank()) extraParts.add("🌊 $channel")
             if (agency.isNotBlank()) extraParts.add("ĐL: $agency")
             if (extraParts.isNotEmpty()) subLines.add(extraParts.joinToString(" • "))
