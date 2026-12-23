@@ -23,6 +23,7 @@ object ParserConfig {
         val sortMode: String,
         val urlCangVu: String,
         val urlCangVuPlan: String,
+        val urlCangVuApi: String,
         val outKeywords: List<String>,
         val moveKeywords: List<String>,
         val inKeywords: List<String>,
@@ -40,9 +41,9 @@ object ParserConfig {
     )
 
     private val client: OkHttpClient by lazy {
-        ShipRepository.sharedClient.newBuilder()
-            .connectTimeout(4, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
+        ShipRepository.secureClient.newBuilder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(6, TimeUnit.SECONDS)
             .build()
     }
 
@@ -52,12 +53,13 @@ object ParserConfig {
 
     fun defaultRules(): Rules {
         return Rules(
-            rulesVersion = "5.2.2-local",
+            rulesVersion = "5.2.4-local",
             announcement = "",
             autoSyncMinutes = 15,
             sortMode = "az",
             urlCangVu = "https://cangvuhanghaitphcm.gov.vn/index.aspx?page=shipschedule&cat=3107",
             urlCangVuPlan = "https://kehoach.cangvuhanghaitphcm.gov.vn/home",
+            urlCangVuApi = "https://apikehoach.cangvuhanghaitphcm.gov.vn:5000/api/cangvu/getDSTau4",
             outKeywords = listOf(
                 "kế hoạch tàu rời cảng", "tàu rời cảng", "tàu rời", "tàu ra", "rời cảng", "xuất bến", "xuất cảng",
                 "tàu đi", "rời cầu", "khởi hành", "departure"
@@ -188,6 +190,7 @@ object ParserConfig {
             sortMode = sortMode,
             urlCangVu = urls?.optString("cangvu")?.takeIf { it.startsWith("http") } ?: fallback.urlCangVu,
             urlCangVuPlan = urls?.optString("cangvuPlan")?.takeIf { it.startsWith("http") } ?: fallback.urlCangVuPlan,
+            urlCangVuApi = urls?.optString("cangvuApi")?.takeIf { it.startsWith("http") } ?: fallback.urlCangVuApi,
             outKeywords = readStringList(typeKw?.optJSONArray("out"), fallback.outKeywords),
             moveKeywords = readStringList(typeKw?.optJSONArray("move"), fallback.moveKeywords),
             inKeywords = readStringList(typeKw?.optJSONArray("in"), fallback.inKeywords),

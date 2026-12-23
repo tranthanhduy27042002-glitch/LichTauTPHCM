@@ -37,6 +37,7 @@ object ShipRepository {
 
     val URL_CANGVU: String get() = ParserConfig.current.urlCangVu
     val URL_CANGVU_PLAN: String get() = ParserConfig.current.urlCangVuPlan
+    val URL_CANGVU_API: String get() = ParserConfig.current.urlCangVuApi
 
     @Volatile
     var lastCangVuActiveUrl: String = ""
@@ -79,10 +80,33 @@ object ShipRepository {
     private val numericTokenRegex = Regex("""\d+(?:[.,]\d+)*""")
     private val pilotSuffixInitialRegex = Regex("""^[\p{L}]+\s+[A-Z]$""")
     private val vnDiacriticCharRegex = Regex("""[ÀÁÂÃÈÉÊÌÍÒÓÔÕÙÚĂĐĨŨƠƯẠẢẤẦẨẪẬẮẰẲẴẶẸẺẼẾỀỂỄỆỈỊỌỎỐỒỔỖỘỚỜỞỠỢỤỦỨỪỬỮỰỲỴÝỶỸàáâãèéêìíòóôõùúăđĩũơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵýỷỹ]""")
-    private val doPostBackRegex = Regex("""__doPostBack\(\s*'([^']+)'\s*,\s*'([^']*)'\s*\)""")
+    private val doPostBackRegex = Regex("""__doPostBack\(\s*\\?['"]([^'"\\]+)\\?['"]\s*,\s*\\?['"]([^'"\\]*)\\?['"]\s*\)""")
+    private val webFormOptionsRegex = Regex("""WebForm_PostBackOptions\(\s*\\?['"]([^'"\\]+)\\?['"]\s*,\s*\\?['"]([^'"\\]*)\\?['"]""")
     private val sttTokenRegex = Regex("""^\d+\.?$""")
     private val digitsOnlyRegex = Regex("""^\d+$""")
     private val nonAlnumSplitRegex = Regex("""[^a-z0-9]+""")
+
+    private fun extractPostBackTargetAndArg(attrStr: String): Pair<String, String>? {
+        val m1 = doPostBackRegex.find(attrStr)
+        if (m1 != null) return m1.groupValues[1] to m1.groupValues[2]
+        val m2 = webFormOptionsRegex.find(attrStr)
+        if (m2 != null) return m2.groupValues[1] to m2.groupValues[2]
+        return null
+    }
+
+    private fun resolveFormActionPreservingQuery(pageUrl: String, actionRaw: String): String {
+        if (actionRaw.isBlank() || actionRaw == "#") return pageUrl
+        val resolved = resolveUrl(pageUrl, actionRaw).ifBlank { return pageUrl }
+        if (pageUrl.contains("?") && !resolved.contains("?")) {
+            val samePath = runCatching {
+                val p1 = URI(pageUrl).path?.trimEnd('/') ?: ""
+                val p2 = URI(resolved).path?.trimEnd('/') ?: ""
+                p1.equals(p2, ignoreCase = true)
+            }.getOrDefault(false)
+            if (samePath) return pageUrl
+        }
+        return resolved
+    }
 
     private class RowspanCarry(
         val text: String,
@@ -124,7 +148,23 @@ object ShipRepository {
     }
 
     /**
-     * Single shared OkHttpClient across the entire app (saves RAM, threads, and battery).
+     * Standard TLS-verified HTTP client used strictly for GitHub OTA & remote rule updates.
+     */
+    val secureClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS, ConnectionSpec.COMPATIBLE_TLS))
+            .connectionPool(ConnectionPool(2, 30, TimeUnit.SECONDS))
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .callTimeout(30, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
+
+    /**
+     * Shared OkHttpClient for Cảng vụ TP.HCM portals & port-5000 Plan API (handles missing intermediate government TLS certs).
      */
     val sharedClient: OkHttpClient by lazy {
         val trustAll = object : X509TrustManager {
@@ -169,7 +209,10 @@ object ShipRepository {
         OkHttpClient.Builder()
             .cookieJar(memoryCookieJar)
             .sslSocketFactory(sslContext.socketFactory, trustAll)
-            .hostnameVerifier { _, _ -> true }
+            .hostnameVerifier { hostname, session ->
+                hostname.endsWith("cangvuhanghaitphcm.gov.vn", ignoreCase = true) ||
+                    javax.net.ssl.HttpsURLConnection.getDefaultHostnameVerifier().verify(hostname, session)
+            }
             .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS, ConnectionSpec.COMPATIBLE_TLS, ConnectionSpec.CLEARTEXT))
             .connectionPool(ConnectionPool(4, 30, TimeUnit.SECONDS))
             .connectTimeout(7, TimeUnit.SECONDS)
@@ -187,6 +230,7 @@ object ShipRepository {
      */
     fun evictIdleConnections() {
         runCatching { sharedClient.connectionPool.evictAll() }
+        runCatching { secureClient.connectionPool.evictAll() }
     }
 
     fun getVnDateKey(offsetDays: Int = 0): String {
@@ -518,9 +562,333 @@ object ShipRepository {
         )
     }
 
+    data class PlanApiOutcome(
+        val ships: List<JSONObject>,
+        val ok: Boolean
+    )
+
+    private fun isSpaShellUrl(url: String): Boolean {
+        val low = url.lowercase(Locale.US)
+        return low.contains("kehoach.cangvuhanghaitphcm.gov.vn")
+    }
+
+    private fun cleanJsonString(obj: JSONObject, key: String): String {
+        if (obj.isNull(key)) return ""
+        val raw = obj.optString(key, "").trim()
+        if (raw.isEmpty() || raw.equals("null", ignoreCase = true) || raw.equals("none", ignoreCase = true)) {
+            return ""
+        }
+        return multiSpaceRegex.replace(raw, " ")
+    }
+
+    private fun cleanJsonNumberRaw(obj: JSONObject, key: String): String {
+        if (obj.isNull(key)) return ""
+        val v = obj.opt(key) ?: return ""
+        val s = v.toString().trim()
+        if (s.isEmpty() || s.equals("null", ignoreCase = true) || s.equals("none", ignoreCase = true) || s == "0" || s == "0.0") {
+            return ""
+        }
+        return if (s.endsWith(".0")) s.removeSuffix(".0") else s
+    }
+
+    private fun cleanJsonMeasure(
+        obj: JSONObject,
+        key: String,
+        minVal: Double,
+        maxVal: Double,
+        integerPreferred: Boolean = false
+    ): String {
+        if (obj.isNull(key)) return ""
+        val raw = obj.opt(key)?.toString()?.trim().orEmpty()
+        if (raw.isEmpty() || raw.equals("null", ignoreCase = true) || raw.equals("none", ignoreCase = true)) {
+            return ""
+        }
+        val num = raw.replace(',', '.').toDoubleOrNull()
+        if (num != null) {
+            if (num < minVal || num > maxVal) return ""
+            if (integerPreferred || num == num.toLong().toDouble()) {
+                return num.toLong().toString()
+            }
+            return String.format(Locale.US, "%.2f", num).trimEnd('0').trimEnd('.')
+        }
+        return parseNumericMeasure(raw, minVal, maxVal, allowThousandDot = integerPreferred)
+    }
+
+    private fun extractNormalizedTime(raw: String): String {
+        if (raw.isBlank()) return ""
+        val m = timeRegex.find(raw)
+        if (m != null) {
+            return "${m.groupValues[1].padStart(2, '0')}:${m.groupValues[2]}"
+        }
+        val m4 = fourDigitTimeRegex.find(raw)
+        if (m4 != null) {
+            val asInt = m4.value.toIntOrNull() ?: 0
+            if (asInt !in 2020..2035) {
+                return "${m4.groupValues[1]}:${m4.groupValues[2]}"
+            }
+        }
+        return ""
+    }
+
+    /**
+     * Queries Cảng vụ TP.HCM's official JSON schedule API (`apikehoach.cangvuhanghaitphcm.gov.vn:5000/api/cangvu/getDSTau4?ngay=DD/MM/YYYY`).
+     * Works with a single fast HTTP GET (~1s), requires no ASP.NET __VIEWSTATE or WebView JS, and returns structured movement records:
+     * - idloai=1 (DEN) -> Cập cảng ("in")
+     * - idloai=2 (DI) -> Rời cảng ("out")
+     * - idloai=4 (DI_CHUYEN) -> Dời cảng ("move")
+     */
+    fun fetchFromPlanApi(targetDateKey: String): PlanApiOutcome {
+        val apiBase = URL_CANGVU_API.trim()
+        if (!apiBase.startsWith("http")) return PlanApiOutcome(emptyList(), ok = false)
+        val dateParam = formatDateFull(targetDateKey)
+        val httpUrl = apiBase.toHttpUrlOrNull()?.newBuilder()
+            ?.setQueryParameter("ngay", dateParam)
+            ?.build()
+            ?: return PlanApiOutcome(emptyList(), ok = false)
+
+        val req = Request.Builder()
+            .url(httpUrl)
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+            )
+            .header("Accept", "application/json, text/plain, */*")
+            .header("Origin", "https://kehoach.cangvuhanghaitphcm.gov.vn")
+            .header("Referer", "https://kehoach.cangvuhanghaitphcm.gov.vn/home")
+            .header("Cache-Control", "no-cache")
+            .build()
+
+        return runCatching {
+            sharedClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use PlanApiOutcome(emptyList(), ok = false)
+                val bodyStr = resp.body?.string()?.trim().orEmpty()
+                if (!bodyStr.startsWith("{")) return@use PlanApiOutcome(emptyList(), ok = false)
+                val parsed = parsePlanApiJson(bodyStr, targetDateKey) ?: return@use PlanApiOutcome(emptyList(), ok = false)
+                PlanApiOutcome(parsed, ok = true)
+            }
+        }.getOrDefault(PlanApiOutcome(emptyList(), ok = false))
+    }
+
+    fun parsePlanApiJson(bodyStr: String, targetDateKey: String): List<JSONObject>? {
+        val root = runCatching { JSONObject(bodyStr) }.getOrNull() ?: return null
+        if (root.has("success") && !root.optBoolean("success", true)) return null
+        val dataArr = root.optJSONArray("data") ?: return null
+
+        val ctxWin = buildContextDateWindow()
+        val out = mutableListOf<JSONObject>()
+        val skipNames = ParserConfig.current.skipShipNames
+
+        for (i in 0 until dataArr.length()) {
+            val row = dataArr.optJSONObject(i) ?: continue
+            val idLoai = row.optInt("idloai", 0)
+            val srcType = cleanJsonString(row, "source_type").uppercase(Locale.US)
+            val convDen = row.optBoolean("converted_from_den", false)
+            val convMove = row.optBoolean("converted_from_dichuyen", false)
+
+            val moveType = when {
+                idLoai == 1 || srcType == "DEN" || convDen -> "in"
+                idLoai == 2 || srcType == "DI" -> "out"
+                idLoai == 4 || srcType == "DI_CHUYEN" || convMove -> "move"
+                else -> continue // Strictly exclude idloai=3 (NEO - long-term anchored ships)
+            }
+
+            val ngaysosanh = cleanJsonString(row, "ngaysosanh")
+            if (ngaysosanh.isNotEmpty()) {
+                val explicitDate = extractDateKey(ngaysosanh, ctxWin, allowShortDate = false)
+                if (explicitDate != null && explicitDate != targetDateKey) {
+                    continue
+                }
+            } else if (convDen || convMove) {
+                continue
+            }
+
+            val rawName = cleanJsonString(row, "ten_tau")
+            val name = cleanShipName(rawName)
+            val nameLow = name.lowercase(viLocale).trim()
+            if (name.length < 2 || skipNames.any { nameLow == it } || name.matches(digitsOnlyRegex)) continue
+
+            val rawPrimaryTime = when (moveType) {
+                "in" -> cleanJsonString(row, "ngay_den").ifBlank { cleanJsonString(row, "gio_den") }
+                "out" -> cleanJsonString(row, "ngay_roi").ifBlank { cleanJsonString(row, "gio_roi") }
+                else -> cleanJsonString(row, "ngay_doi")
+            }
+            val timeStr = extractNormalizedTime(rawPrimaryTime).ifBlank { extractNormalizedTime(ngaysosanh) }
+            val sortMin = extractSortMinutes(timeStr)
+
+            val cauPhao = cleanJsonString(row, "cau_phao").ifBlank { cleanJsonString(row, "ten_cang") }
+            val tuCau = cleanJsonString(row, "tu_cau_phao")
+            val denCau = cleanJsonString(row, "den_cau_phao")
+            val route = if (moveType == "move") {
+                listOf(tuCau, denCau).filter { it.isNotEmpty() }.distinct().joinToString(" → ").ifBlank { cauPhao }
+            } else {
+                cauPhao.ifBlank { listOf(tuCau, denCau).filter { it.isNotEmpty() }.distinct().joinToString(" → ") }
+            }
+
+            val loa = cleanJsonMeasure(row, "loa", 5.0, 450.0)
+            val draft = cleanJsonMeasure(row, "mon_nuoc_lai", 0.3, 25.0)
+            val dwt = cleanJsonMeasure(row, "dwt", 10.0, 600000.0, integerPreferred = true)
+            val grt = cleanJsonMeasure(row, "grt", 10.0, 400000.0, integerPreferred = true)
+
+            val specParts = mutableListOf<String>()
+            if (loa.isNotEmpty()) specParts.add("Dài: $loa")
+            if (draft.isNotEmpty()) specParts.add("Mớn: $draft")
+            if (dwt.isNotEmpty()) specParts.add("DWT: $dwt")
+            if (grt.isNotEmpty()) specParts.add("GRT: $grt")
+            val spec = specParts.joinToString(" • ")
+
+            val channel = cleanJsonString(row, "tuyen_luong")
+            val agency = cleanJsonString(row, "dai_ly")
+            val flag = cleanJsonString(row, "quoc_tich")
+            val callsign = cleanJsonString(row, "ho_hieu")
+            val pilot = cleanJsonString(row, "hoa_tieu")
+            val tug = cleanJsonString(row, "tau_lai")
+            val cargo = cleanJsonString(row, "ten_hang_hoa")
+            val cargoQty = cleanJsonNumberRaw(row, "sl_hang_hoa")
+            val imo = cleanJsonNumberRaw(row, "imo")
+            val mmsi = cleanJsonNumberRaw(row, "mmsi")
+            val pobTime = if (moveType == "in") extractNormalizedTime(cleanJsonString(row, "ngay_roi")) else ""
+            val plannedDepDate = cleanJsonString(row, "ngay_di")
+            val plannedDepTime = extractNormalizedTime(cleanJsonString(row, "gio_di"))
+
+            val details = JSONObject().apply {
+                if (flag.isNotEmpty()) put("Quốc tịch", flag)
+                if (callsign.isNotEmpty()) put("Hô hiệu", callsign)
+                if (imo.isNotEmpty()) put("Số IMO", imo)
+                if (mmsi.isNotEmpty()) put("MMSI", mmsi)
+                if (loa.isNotEmpty()) put("Chiều dài (LOA)", "${loa}m")
+                if (draft.isNotEmpty()) put("Mớn nước", "${draft}m")
+                if (dwt.isNotEmpty()) put("Trọng tải (DWT)", dwt)
+                if (grt.isNotEmpty()) put("Dung tích (GRT)", grt)
+                when (moveType) {
+                    "in" -> {
+                        if (timeStr.isNotEmpty()) put("Dự kiến đến (ETA)", "$timeStr (${formatDateFull(targetDateKey)})")
+                        if (pobTime.isNotEmpty()) put("Rời VT (POB)", pobTime)
+                        if (route.isNotEmpty()) put("Vị trí neo đậu", route)
+                    }
+                    "out" -> {
+                        if (route.isNotEmpty()) put("Vị trí neo đậu", route)
+                        if (timeStr.isNotEmpty()) put("Giờ rời cảng", "$timeStr (${formatDateFull(targetDateKey)})")
+                    }
+                    "move" -> {
+                        if (tuCau.isNotEmpty()) put("Từ vị trí", tuCau)
+                        if (denCau.isNotEmpty()) put("Đến vị trí", denCau)
+                        if (timeStr.isNotEmpty()) put("Giờ di chuyển", "$timeStr (${formatDateFull(targetDateKey)})")
+                    }
+                }
+                if (plannedDepDate.isNotEmpty() || plannedDepTime.isNotEmpty()) {
+                    put("Dự kiến rời cảng", listOf(plannedDepTime, plannedDepDate).filter { it.isNotEmpty() }.joinToString(" "))
+                }
+                if (cargo.isNotEmpty() && !cargo.equals("NIL", ignoreCase = true)) {
+                    put("Hàng hóa", if (cargoQty.isNotEmpty()) "$cargo ($cargoQty)" else cargo)
+                } else if (cargo.equals("NIL", ignoreCase = true)) {
+                    put("Hàng hóa", "NIL")
+                }
+                if (channel.isNotEmpty()) put("Tuyến luồng", channel)
+                if (pilot.isNotEmpty()) put("Hoa tiêu", pilot)
+                if (tug.isNotEmpty()) put("Tàu lai", tug)
+                if (agency.isNotEmpty()) put("Đại lý", agency)
+            }
+
+            val item = JSONObject().apply {
+                put("source", "Cảng vụ TP.HCM")
+                put("fromCangVu", true)
+                put("fromPlanApi", true)
+                put("canonKey", canonicalShipKey(name))
+                put("dateKey", targetDateKey)
+                put("dateDisplay", formatDateFull(targetDateKey))
+                put("hasExplicitRowDate", true)
+                put("type", moveType)
+                put("typeExplicit", true)
+                put("name", name)
+                put("time", timeStr)
+                put("oldTime", "")
+                put("oldDateKey", "")
+                put("newDateKey", "")
+                put("isRescheduled", false)
+                put("isCancelled", false)
+                put("sortMinutes", sortMin)
+                put("route", route)
+                put("channel", channel)
+                put("agency", agency)
+                put("flag", flag)
+                put("callsign", callsign)
+                put("loa", loa)
+                put("draft", draft)
+                put("dwt", dwt)
+                put("grt", grt)
+                put("spec", spec)
+                put("details", details)
+            }
+            out.add(item)
+        }
+        return deduplicateAndSortCangVu(out)
+    }
+
+    /**
+     * Smart-merges HTML table records (which preserve multi-call rows, strike-through cancellations, and reschedule notes)
+     * with Official Plan API JSON records (which provide reliable Tomorrow sync + tug/IMO/MMSI/cargo metadata)
+     * without creating duplicate cards when a ship's time slightly changed.
+     */
+    fun mergeHtmlAndApiShips(htmlShips: List<JSONObject>, apiShips: List<JSONObject>): List<JSONObject> {
+        if (htmlShips.isEmpty()) return deduplicateAndSortCangVu(apiShips)
+        if (apiShips.isEmpty()) return deduplicateAndSortCangVu(htmlShips)
+
+        val baseHtml = deduplicateAndSortCangVu(htmlShips)
+        val byGroup = HashMap<String, MutableList<JSONObject>>()
+        for (h in baseHtml) {
+            val canon = h.optString("canonKey").ifBlank { canonicalShipKey(h.optString("name")) }
+            val gk = "${h.optString("dateKey")}|${h.optString("type")}|$canon"
+            byGroup.getOrPut(gk) { mutableListOf() }.add(h)
+        }
+
+        val extras = mutableListOf<JSONObject>()
+        for (api in apiShips) {
+            val canon = api.optString("canonKey").ifBlank { canonicalShipKey(api.optString("name")) }
+            val gk = "${api.optString("dateKey")}|${api.optString("type")}|$canon"
+            val candidates = byGroup[gk]
+            val apiRoute = api.optString("route")
+            val match = candidates?.firstOrNull { cand ->
+                areRoutesCompatible(cand.optString("route"), apiRoute)
+            }
+            if (match != null) {
+                for (field in listOf("loa", "draft", "dwt", "grt", "spec", "channel", "agency", "flag", "callsign", "route")) {
+                    if (match.optString(field).isBlank() && api.optString(field).isNotBlank()) {
+                        match.put(field, api.optString(field))
+                    }
+                }
+                val mTime = match.optString("time").trim()
+                val aTime = api.optString("time").trim()
+                if ((mTime.isBlank() || mTime == "00:00") && aTime.isNotBlank() && aTime != "00:00") {
+                    match.put("time", aTime)
+                    match.put("sortMinutes", extractSortMinutes(aTime))
+                }
+                val mDetails = match.optJSONObject("details") ?: JSONObject().also { match.put("details", it) }
+                val aDetails = api.optJSONObject("details")
+                if (aDetails != null) {
+                    val existingKeysLow = HashSet<String>()
+                    val mk = mDetails.keys()
+                    while (mk.hasNext()) existingKeysLow.add(mk.next().lowercase(viLocale).trim())
+                    val ak = aDetails.keys()
+                    while (ak.hasNext()) {
+                        val k = ak.next()
+                        val kLow = k.lowercase(viLocale).trim()
+                        val v = aDetails.optString(k).trim()
+                        if (v.isNotBlank() && !existingKeysLow.contains(kLow)) {
+                            mDetails.put(k, v)
+                            existingKeysLow.add(kLow)
+                        }
+                    }
+                }
+            } else {
+                extras.add(api)
+            }
+        }
+        return deduplicateAndSortCangVu(baseHtml + extras)
+    }
+
     /**
      * Phase 1 (Priority): Loads TODAY's schedule from Cảng vụ TP.HCM as fast as possible (1 HTTP GET, 1 DOM parse)
-     * without waiting for Tomorrow's POST/AJAX queries, and hands the warm Document to Phase 2!
+     * without waiting for Tomorrow's POST/AJAX queries, and falls back to the Official JSON API if HTML is unreachable.
      */
     fun fetchTodayPriority(
         todayKey: String = getVnDateKey(0),
@@ -530,7 +898,7 @@ object ShipRepository {
         val combined = mutableListOf<JSONObject>()
         val seen = HashSet<String>()
 
-        val primaryUrl = lastCangVuActiveUrl.takeIf { it.startsWith("http") } ?: URL_CANGVU
+        val primaryUrl = lastCangVuActiveUrl.takeIf { it.startsWith("http") && !isSpaShellUrl(it) } ?: URL_CANGVU
         var activeUrl = primaryUrl
         var activeHtml = ""
         var activeDoc: Document? = null
@@ -567,7 +935,7 @@ object ShipRepository {
             if (combined.isEmpty() && curDocForIframe != null) {
                 for (iframe in curDocForIframe.select("iframe[src]").take(2)) {
                     val src = iframe.absUrl("src").ifBlank { resolveUrl(activeUrl, iframe.attr("src")) }
-                    if (src.startsWith("http")) {
+                    if (src.startsWith("http") && !isSpaShellUrl(src)) {
                         runCatching {
                             val subHtml = downloadHtml(src)
                             val subDoc = Jsoup.parse(subHtml, src)
@@ -584,7 +952,7 @@ object ShipRepository {
                 }
             }
 
-            if (combined.isEmpty() && activeUrl != URL_CANGVU_PLAN) {
+            if (combined.isEmpty() && activeUrl != URL_CANGVU_PLAN && !isSpaShellUrl(URL_CANGVU_PLAN)) {
                 runCatching {
                     val planHtml = downloadHtml(URL_CANGVU_PLAN)
                     val planDoc = Jsoup.parse(planHtml, URL_CANGVU_PLAN)
@@ -624,10 +992,22 @@ object ShipRepository {
             }
         }
 
-        val errMsg = loadRes.exceptionOrNull()?.let { "Cảng vụ: ${it.message ?: "Lỗi kết nối"}" }
-        val valid = deduplicateAndSortCangVu(combined.filter { allowedDates.contains(it.optString("dateKey")) })
-        val todayList = valid.filter { it.optString("dateKey") == todayKey }
+        var errMsg = loadRes.exceptionOrNull()?.let { "Cảng vụ: ${it.message ?: "Lỗi kết nối"}" }
+        var valid = deduplicateAndSortCangVu(combined.filter { allowedDates.contains(it.optString("dateKey")) })
+        var todayList = valid.filter { it.optString("dateKey") == todayKey }
         val earlyTomList = valid.filter { it.optString("dateKey") == tomorrowKey }
+
+        // Rescue fallback: if HTML portal returned 0 Today ships (timeout / firewall / un-updated form), query Official JSON API
+        if (todayList.isEmpty()) {
+            val apiToday = fetchFromPlanApi(todayKey)
+            if (apiToday.ok) {
+                errMsg = null
+                if (apiToday.ships.isNotEmpty()) {
+                    todayList = apiToday.ships
+                }
+            }
+        }
+
         val finalDoc = activeDoc
         val pageConfirmedTom = finalDoc != null && htmlConfirmsDateDoc(finalDoc, tomorrowKey) && earlyTomList.isNotEmpty()
 
@@ -645,36 +1025,45 @@ object ShipRepository {
     }
 
     /**
-     * Phase 2 (Background): Fetches TOMORROW's schedule reusing Phase 1's already-downloaded Document
-     * without blocking Today's UI rendering.
+     * Phase 2 (Background): Fetches TOMORROW's schedule combining:
+     * 1) Cảng vụ TP.HCM's Official JSON REST API (`getDSTau4?ngay=DD/MM/YYYY`) — instant, ViewState-free, 100% reliable!
+     * 2) Cảng vụ HTML portal ASP.NET schedule tables — smart-merged to preserve strike-through cancellations & notes!
      */
     fun fetchTomorrowFromBundle(bundle: TodaySyncBundle): TomorrowFetchOutcome {
+        val apiOutcome = fetchFromPlanApi(bundle.tomorrowKey)
+
         if (bundle.pageConfirmedTomorrow && bundle.earlyTomorrowShips.isNotEmpty()) {
-            return TomorrowFetchOutcome(bundle.earlyTomorrowShips, confirmedFromServer = true)
-        }
-        val baseDoc = bundle.activeDoc ?: return TomorrowFetchOutcome(emptyList(), confirmedFromServer = false)
-        if (bundle.activeHtml.isBlank()) return TomorrowFetchOutcome(emptyList(), confirmedFromServer = false)
-
-        val tomRes = tryFetchTomorrowFromPage(
-            baseDoc = baseDoc,
-            baseHtml = bundle.activeHtml,
-            baseUrl = bundle.activeUrl,
-            sourceName = "Cảng vụ TP.HCM",
-            todayItems = bundle.todayShips,
-            todayKey = bundle.todayKey,
-            tomorrowKey = bundle.tomorrowKey
-        )
-        if (tomRes.ships.isNotEmpty()) {
-            return TomorrowFetchOutcome(
-                deduplicateAndSortCangVu(tomRes.ships.filter { it.optString("dateKey") == bundle.tomorrowKey }),
-                confirmedFromServer = true
-            )
-        }
-        if (tomRes.confirmedEmpty) {
-            return TomorrowFetchOutcome(emptyList(), confirmedFromServer = true)
+            val mergedEarly = mergeHtmlAndApiShips(bundle.earlyTomorrowShips, apiOutcome.ships)
+            return TomorrowFetchOutcome(mergedEarly, confirmedFromServer = true)
         }
 
-        if (bundle.activeUrl != URL_CANGVU_PLAN) {
+        var htmlTomShips: List<JSONObject> = emptyList()
+        var htmlConfirmedEmpty = false
+
+        val baseDoc = bundle.activeDoc
+        if (baseDoc != null && bundle.activeHtml.isNotBlank()) {
+            val tomRes = runCatching {
+                tryFetchTomorrowFromPage(
+                    baseDoc = baseDoc,
+                    baseHtml = bundle.activeHtml,
+                    baseUrl = bundle.activeUrl,
+                    sourceName = "Cảng vụ TP.HCM",
+                    todayItems = bundle.todayShips,
+                    todayKey = bundle.todayKey,
+                    tomorrowKey = bundle.tomorrowKey
+                )
+            }.getOrNull()
+
+            if (tomRes != null) {
+                if (tomRes.ships.isNotEmpty()) {
+                    htmlTomShips = tomRes.ships.filter { it.optString("dateKey") == bundle.tomorrowKey }
+                } else if (tomRes.confirmedEmpty) {
+                    htmlConfirmedEmpty = true
+                }
+            }
+        }
+
+        if (htmlTomShips.isEmpty() && !htmlConfirmedEmpty && bundle.activeUrl != URL_CANGVU_PLAN && !isSpaShellUrl(URL_CANGVU_PLAN)) {
             val planRes = runCatching {
                 val planHtml = downloadHtml(URL_CANGVU_PLAN)
                 val planDoc = Jsoup.parse(planHtml, URL_CANGVU_PLAN)
@@ -690,17 +1079,19 @@ object ShipRepository {
             }.getOrNull()
             if (planRes != null) {
                 if (planRes.ships.isNotEmpty()) {
-                    return TomorrowFetchOutcome(
-                        deduplicateAndSortCangVu(planRes.ships.filter { it.optString("dateKey") == bundle.tomorrowKey }),
-                        confirmedFromServer = true
-                    )
-                }
-                if (planRes.confirmedEmpty) {
-                    return TomorrowFetchOutcome(emptyList(), confirmedFromServer = true)
+                    htmlTomShips = planRes.ships.filter { it.optString("dateKey") == bundle.tomorrowKey }
+                } else if (planRes.confirmedEmpty) {
+                    htmlConfirmedEmpty = true
                 }
             }
         }
-        return TomorrowFetchOutcome(emptyList(), confirmedFromServer = false)
+
+        val merged = mergeHtmlAndApiShips(htmlTomShips, apiOutcome.ships)
+        if (merged.isNotEmpty()) {
+            return TomorrowFetchOutcome(merged, confirmedFromServer = true)
+        }
+        val confirmed = apiOutcome.ok || htmlConfirmedEmpty
+        return TomorrowFetchOutcome(emptyList(), confirmedFromServer = confirmed)
     }
 
     fun buildSyncPayload(
@@ -739,8 +1130,9 @@ object ShipRepository {
         val todayKey = getVnDateKey(0)
         val tomorrowKey = getVnDateKey(1)
         val bundle = fetchTodayPriority(todayKey, tomorrowKey)
-        val tomShips = if (bundle.errorMessage == null) fetchTomorrowFromBundle(bundle).ships else emptyList()
-        return buildSyncPayload(todayKey, tomorrowKey, bundle.todayShips + tomShips, bundle.errorMessage)
+        val tomOutcome = fetchTomorrowFromBundle(bundle)
+        val err = if (bundle.todayShips.isNotEmpty() || tomOutcome.ships.isNotEmpty()) null else bundle.errorMessage
+        return buildSyncPayload(todayKey, tomorrowKey, bundle.todayShips + tomOutcome.ships, err)
     }
 
     fun deduplicateAndSortCangVu(cangvuRaw: List<JSONObject>): List<JSONObject> {
@@ -1089,9 +1481,9 @@ object ShipRepository {
 
             val targetFormatted = formatDateMatchingSample(dateInputFormatSample, targetDateKey)
             val actionRaw = form.attr("action").trim()
-            val actionUrl = if (actionRaw.isBlank() || actionRaw == "#") pageUrl else resolveUrl(pageUrl, actionRaw).ifBlank { pageUrl }
+            val actionUrl = resolveFormActionPreservingQuery(pageUrl, actionRaw)
             val method = form.attr("method").lowercase(Locale.US).ifBlank { "get" }
-            val datePrefix = aspNetContainerPrefix(dateInputName)
+            val datePrefix = aspNetContainerPrefix(dateInputName.ifEmpty { selectDateName })
 
             fun buildBaseParams(mutateCompanionHidden: Boolean): LinkedHashMap<String, String> {
                 val map = LinkedHashMap<String, String>()
@@ -1110,10 +1502,11 @@ object ShipRepository {
                             "hidden" -> {
                                 val curVal = el.attr("value")
                                 val isAspSystem = name.startsWith("__")
+                                val lowName = name.lowercase(Locale.US)
                                 val isCompanion = !isAspSystem && mutateCompanionHidden && (
                                     (datePrefix.isNotEmpty() && name.startsWith(datePrefix)) ||
-                                        name.lowercase(Locale.US).contains("date") ||
-                                        name.lowercase(Locale.US).contains("ngay") ||
+                                        lowName.contains("date") ||
+                                        lowName.contains("ngay") ||
                                         name.endsWith("_ClientState")
                                     )
                                 map[name] = if (isCompanion) {
@@ -1127,7 +1520,8 @@ object ShipRepository {
                                 val curVal = el.attr("value").trim()
                                 val isSecondDate = (name != dateInputName) && (
                                     curVal.contains(todaySlash) || curVal.contains(todayDash) || curVal.contains(todayKey) ||
-                                        idLow.contains("den_ngay") || idLow.contains("denngay") || idLow.contains("todate")
+                                        idLow.contains("den_ngay") || idLow.contains("denngay") || idLow.contains("todate") ||
+                                        idLow.contains("enddate") || idLow.contains("to_date")
                                     )
                                 map[name] = when {
                                     name == dateInputName -> targetFormatted
@@ -1153,6 +1547,9 @@ object ShipRepository {
             }
 
             val cleanParams = buildBaseParams(mutateCompanionHidden = false)
+            val mutatedParams = buildBaseParams(mutateCompanionHidden = true)
+            val primaryParams = if (mutatedParams != cleanParams) mutatedParams else cleanParams
+            val anchorFieldName = dateInputName.ifEmpty { selectDateName }
 
             val scoredBtns = mutableListOf<Pair<Int, Element>>()
             for ((idx, el) in inputs.withIndex()) {
@@ -1173,17 +1570,35 @@ object ShipRepository {
                     visibleText.contains("search") || visibleText.contains("tra cứu") || visibleText == "tìm"
 
                 if (hasExplicitSearchText) score += 60
-                if (datePrefix.isNotEmpty() && name.startsWith(datePrefix)) score += 35
-                else if (dateInputName.isNotEmpty()) score += countSharedDollarSegments(dateInputName, name) * 9
+                if (datePrefix.isNotEmpty() && name.startsWith(datePrefix)) {
+                    score += 45
+                } else if (anchorFieldName.isNotEmpty()) {
+                    val sharedSegs = countSharedDollarSegments(anchorFieldName, name)
+                    score += sharedSegs * 10
+                    if (anchorFieldName.contains('$') && name.contains('$') && sharedSegs <= 1) {
+                        score -= 35
+                    }
+                }
 
                 if (bestDateInput != null) {
                     val sameParent = el.parent() != null && el.parent() === bestDateInput.parent()
                     val sameGrand = el.parent()?.parent() != null && el.parent()?.parent() === bestDateInput.parent()?.parent()
                     val sameGreat = el.parent()?.parent()?.parent() != null &&
                         el.parent()?.parent()?.parent() === bestDateInput.parent()?.parent()?.parent()
-                    if (sameParent) score += 18 else if (sameGrand) score += 14 else if (sameGreat) score += 10
+                    if (sameParent) score += 22 else if (sameGrand) score += 16 else if (sameGreat) score += 10
                     val dist = idx - bestDateInputIdx
                     if (dist in 1..8) score += (10 - dist)
+                }
+
+                // Strongly reject global site-wide news/keyword search buttons sitting outside the date filter box
+                val nearContainer = el.parent()?.parent() ?: el.parent()
+                if (nearContainer != null && (bestDateInput == null || !nearContainer.select("*").contains(bestDateInput))) {
+                    val hasKeywordBoxNearby = nearContainer.select("input[type=text], input[type=search], input:not([type])").any { inp ->
+                        val kLow = "${inp.id()} ${inp.attr("name")} ${inp.className()} ${inp.attr("placeholder")}".lowercase(Locale.US)
+                        kLow.contains("keyword") || kLow.contains("searchbox") || kLow.contains("txtkey") ||
+                            kLow.contains("timkiem") || kLow.contains("txtsearch")
+                    }
+                    if (hasKeywordBoxNearby) score -= 90
                 }
 
                 if (type == "image" && !hasExplicitSearchText) score -= 50
@@ -1192,7 +1607,7 @@ object ShipRepository {
                     ident.contains("login") || ident.contains("newsletter") || ident.contains("article") ||
                     ident.contains("tintuc")
                 ) {
-                    score -= 25
+                    score -= 35
                 }
                 scoredBtns.add(score to el)
             }
@@ -1219,9 +1634,9 @@ object ShipRepository {
             val topBtn = if (scoredBtns.isNotEmpty() && scoredBtns[0].first > 0) scoredBtns[0].second else null
             val scriptMgrName = detectScriptManagerName(form)
 
-            // Candidate 1: Clean ASP.NET WebForms POST (succeeds ~95% of the time -> immediate exit!)
+            // Candidate 1: Primary ASP.NET WebForms POST (with synchronized ClientState / companion hidden dates)
             if (topBtn != null) {
-                val p = LinkedHashMap(cleanParams)
+                val p = LinkedHashMap(primaryParams)
                 val bName = topBtn.attr("name").trim()
                 val bType = topBtn.attr("type").lowercase(Locale.US)
                 if (bType == "image") {
@@ -1240,24 +1655,23 @@ object ShipRepository {
                     if (tryExecute(ap, asyncAjax = true)) return FormProbeOutcome(true, true)
                 }
 
-                // Candidate 3: Companion hidden / ClientState date-mutated POST (Telerik/DevExpress)
-                val mutatedParams = buildBaseParams(mutateCompanionHidden = true)
-                if (mutatedParams != cleanParams) {
-                    val mp = LinkedHashMap(mutatedParams)
+                // Candidate 3: Unmutated hidden fallback if mutated params differed
+                if (primaryParams !== cleanParams) {
+                    val cp = LinkedHashMap(cleanParams)
                     if (bType == "image") {
-                        mp["$bName.x"] = "12"
-                        mp["$bName.y"] = "12"
+                        cp["$bName.x"] = "12"
+                        cp["$bName.y"] = "12"
                     } else {
-                        mp[bName] = topBtn.attr("value").ifBlank { topBtn.text().ifBlank { "Tìm kiếm" } }
+                        cp[bName] = topBtn.attr("value").ifBlank { topBtn.text().ifBlank { "Tìm kiếm" } }
                     }
-                    if (tryExecute(mp, asyncAjax = false)) return FormProbeOutcome(true, true)
+                    if (tryExecute(cp, asyncAjax = false)) return FormProbeOutcome(true, true)
                 }
             }
 
             // Candidate 3b: Try 2nd highest-scored submit button (if primary button was a calendar/nav control)
             if (scoredBtns.size >= 2 && scoredBtns[1].first > 0) {
                 val btn2 = scoredBtns[1].second
-                val p2 = LinkedHashMap(cleanParams)
+                val p2 = LinkedHashMap(primaryParams)
                 val b2Name = btn2.attr("name").trim()
                 val b2Type = btn2.attr("type").lowercase(Locale.US)
                 if (b2Type == "image") {
@@ -1269,36 +1683,53 @@ object ShipRepository {
                 if (tryExecute(p2, asyncAjax = false)) return FormProbeOutcome(true, true)
             }
 
-            // Candidate 4: ASP.NET __doPostBack
-            if (cleanParams.containsKey("__VIEWSTATE")) {
+            // Candidate 4: ASP.NET __doPostBack / WebForm_DoPostBackWithOptions / AutoPostBack (supports escaped \' quotes!)
+            if (primaryParams.containsKey("__VIEWSTATE") || form.selectFirst("[href*='__doPostBack'], [onclick*='__doPostBack'], [onchange*='__doPostBack']") != null) {
                 var bestTarget = ""
                 var bestArg = ""
                 var bestLinkScore = 0
-                for (a in form.select("a[href*='__doPostBack'], input[onclick*='__doPostBack'], input[onchange*='__doPostBack'], button[onclick*='__doPostBack']")) {
-                    val txt = "${a.text()} ${a.attr("value")}".lowercase(viLocale).trim()
-                    val attrStr = a.attr("href").ifBlank { a.attr("onclick") }.ifBlank { a.attr("onchange") }
-                    val m = doPostBackRegex.find(attrStr) ?: continue
-                    val target = m.groupValues[1]
+                val pbSelector = "a[href*='__doPostBack'], a[onclick*='__doPostBack'], " +
+                    "a[href*='WebForm_PostBackOptions'], a[onclick*='WebForm_PostBackOptions'], " +
+                    "input[onclick*='__doPostBack'], input[onchange*='__doPostBack'], " +
+                    "input[onclick*='WebForm_PostBackOptions'], input[onchange*='WebForm_PostBackOptions'], " +
+                    "select[onchange*='__doPostBack'], button[onclick*='__doPostBack']"
+                for (a in form.select(pbSelector)) {
+                    val txt = "${a.text()} ${a.attr("value")} ${a.attr("title")}".lowercase(viLocale).trim()
+                    val attrStr = listOf(a.attr("href"), a.attr("onclick"), a.attr("onchange")).firstOrNull {
+                        it.contains("__doPostBack") || it.contains("WebForm_PostBackOptions")
+                    } ?: continue
+                    val parsedPb = extractPostBackTargetAndArg(attrStr) ?: continue
+                    val target = parsedPb.first
                     var lScore = 0
-                    if (txt.contains("tìm kiếm") || txt.contains("tim kiem") || txt.contains("xem") || txt.contains("lọc") || txt == "tìm") lScore += 45
-                    if (datePrefix.isNotEmpty() && target.startsWith(datePrefix)) lScore += 25
-                    if (a.attr("name") == dateInputName) lScore += 20
+                    if (txt.contains("tìm kiếm") || txt.contains("tim kiem") || txt.contains("xem") ||
+                        txt.contains("lọc") || txt.contains("tra cứu") || txt == "tìm"
+                    ) lScore += 50
+                    if (datePrefix.isNotEmpty() && target.startsWith(datePrefix)) lScore += 35
+                    else if (anchorFieldName.isNotEmpty()) lScore += countSharedDollarSegments(anchorFieldName, target) * 9
+                    if (a.attr("name") == dateInputName || a.attr("name") == selectDateName || target == anchorFieldName) lScore += 30
                     if (lScore > bestLinkScore) {
                         bestLinkScore = lScore
                         bestTarget = target
-                        bestArg = m.groupValues[2]
+                        bestArg = parsedPb.second
                     }
                 }
                 if (bestTarget.isNotEmpty()) {
-                    val p = LinkedHashMap(cleanParams)
+                    val p = LinkedHashMap(primaryParams)
                     p["__EVENTTARGET"] = bestTarget
                     p["__EVENTARGUMENT"] = bestArg
                     if (tryExecute(p, asyncAjax = false)) return FormProbeOutcome(true, true)
+
+                    if (scriptMgrName.isNotEmpty() && method == "post") {
+                        val ap = LinkedHashMap(p)
+                        ap[scriptMgrName] = "$scriptMgrName|$bestTarget"
+                        ap["__ASYNCPOST"] = "true"
+                        if (tryExecute(ap, asyncAjax = true)) return FormProbeOutcome(true, true)
+                    }
                 }
             }
 
             if (!attemptedAny) {
-                if (tryExecute(cleanParams, asyncAjax = false)) return FormProbeOutcome(true, true)
+                if (tryExecute(primaryParams, asyncAjax = false)) return FormProbeOutcome(true, true)
             }
         }
         return FormProbeOutcome(hadDateForm, confirmedEmpty)
@@ -1318,32 +1749,34 @@ object ShipRepository {
         val candDoc = Jsoup.parse(candidateHtml)
         val confirmsTomorrowDate = htmlConfirmsDateDoc(candDoc, tomorrowKey)
 
-        // Pass A: Full multi-day context (excludes yesterday/today tables)
+        // Pass A: Multi-day context
         val contextParsed = parseHtmlTablesDoc(candDoc, sourceName, defaultDateKey = tomorrowKey, preferDefaultDate = false)
             .filter { it.optString("dateKey") == tomorrowKey }
-        if (contextParsed.isNotEmpty() && isGenuineTomorrowResult(
-                candDoc,
-                contextParsed,
-                todaySigs,
-                tomorrowKey,
-                requireExplicitDateConfirm = false
-            )
-        ) {
-            return TomorrowEvalResult(contextParsed, confirmedEmpty = false)
-        }
+        val contextOk = contextParsed.isNotEmpty() && isGenuineTomorrowResult(
+            candDoc,
+            contextParsed,
+            todaySigs,
+            tomorrowKey,
+            requireExplicitDateConfirm = false
+        )
 
-        // Pass B: Single-day Cảng vụ POST result where rows lack explicit date column
+        // Pass B: Single-day Cảng vụ POST result where movement rows only contain HH:mm without a date column
         val forcedParsed = parseHtmlTablesDoc(candDoc, sourceName, defaultDateKey = tomorrowKey, preferDefaultDate = true)
             .filter { it.optString("dateKey") == tomorrowKey }
-        if (isGenuineTomorrowResult(
-                candDoc,
-                forcedParsed,
-                todaySigs,
-                tomorrowKey,
-                requireExplicitDateConfirm = false
-            )
-        ) {
+        val forcedOk = forcedParsed.isNotEmpty() && isGenuineTomorrowResult(
+            candDoc,
+            forcedParsed,
+            todaySigs,
+            tomorrowKey,
+            requireExplicitDateConfirm = false
+        )
+
+        // Never let Pass A truncate a 60-ship single-day page down to 1-2 rows that happened to mention a secondary date!
+        if (forcedOk && (confirmsTomorrowDate || !contextOk || forcedParsed.size > contextParsed.size)) {
             return TomorrowEvalResult(forcedParsed, confirmedEmpty = false)
+        }
+        if (contextOk) {
+            return TomorrowEvalResult(contextParsed, confirmedEmpty = false)
         }
 
         // Fast-path: Server explicitly confirmed tomorrow's date AND returned 0 ships -> schedule not published yet!
@@ -1851,27 +2284,35 @@ object ShipRepository {
     }
 
     private fun detectTypeFromHeaders(headers: List<String>): String? {
-        val joined = headers.joinToString(" ").lowercase(viLocale)
-        detectSectionType(joined)?.let { return it }
-        val hasFromAndToBerth = headers.any { h ->
-            val l = h.lowercase(viLocale)
-            l.contains("neo đậu từ") || l.contains("vị trí từ") || l.contains("từ cầu") || l.contains("từ bến")
-        } && headers.any { h ->
-            val l = h.lowercase(viLocale)
-            l.contains("neo đậu đến") || l.contains("vị trí đến") || l.contains("đến cầu") || l.contains("đến bến")
+        val distinct = headers.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (distinct.isEmpty()) return null
+        val joined = distinct.joinToString(" ").lowercase(viLocale)
+        if (distinct.size <= 2 ||
+            joined.contains("tàu vào cảng") || joined.contains("tàu đến cảng") ||
+            joined.contains("tàu rời cảng") || joined.contains("tàu dời") ||
+            joined.contains("tàu di chuyển")
+        ) {
+            detectSectionType(joined)?.let { return it }
         }
-        val hasOut = joined.contains("giờ rời") || joined.contains("ngày rời") || joined.contains("etd")
+        val hasFromAndToBerth = distinct.any { h ->
+            val l = h.lowercase(viLocale)
+            l.contains("neo đậu từ") || l.contains("vị trí từ") || l.contains("từ vị trí") || l.contains("từ cầu") || l.contains("từ bến")
+        } && distinct.any { h ->
+            val l = h.lowercase(viLocale)
+            l.contains("neo đậu đến") || l.contains("vị trí đến") || l.contains("đến vị trí") || l.contains("đến cầu") || l.contains("đến bến")
+        }
         val hasMove = hasFromAndToBerth || joined.contains("giờ dời") || joined.contains("ngày dời") ||
             joined.contains("di chuyển") || joined.contains("chuyển cầu")
-        val hasIn = joined.contains("giờ vào") || joined.contains("ngày vào") || joined.contains("ngày đến") || joined.contains("dự kiến đến") || joined.contains("eta")
-        val matchedCount = (if (hasIn) 1 else 0) + (if (hasOut) 1 else 0) + (if (hasMove) 1 else 0)
-        if (matchedCount != 1) return null
-        return when {
-            hasOut -> "out"
-            hasMove -> "move"
-            hasIn -> "in"
-            else -> null
-        }
+        val hasIn = joined.contains("giờ vào") || joined.contains("ngày vào") || joined.contains("ngày đến") ||
+            joined.contains("dự kiến đến") || joined.contains("đến vt") || joined.contains("eta")
+        // Note: Cảng vụ Arrival ("in") and Shifting ("move") tables ALSO include a secondary "Thời gian rời cảng" column!
+        // Only classify as "out" when neither Arrival nor Shifting primary columns are present.
+        if (hasMove && !hasIn) return "move"
+        if (hasIn && !hasMove) return "in"
+        val hasOut = joined.contains("giờ rời") || joined.contains("ngày rời") ||
+            joined.contains("thời gian rời") || joined.contains("rời cảng") || joined.contains("etd")
+        if (hasOut && !hasIn && !hasMove) return "out"
+        return null
     }
 
     private fun isSeaOrOuterPoint(place: String): Boolean {
@@ -2708,6 +3149,12 @@ object ShipRepository {
                 continue
             }
 
+            val isSubHeaderRow = lastWasHeader &&
+                !rawCells[0].matches(sttTokenRegex) &&
+                !timeRegex.containsMatchIn(rowJoined) &&
+                (gridRow.thCount >= 1 || rawCells.size < headers.size) &&
+                (rowJoined.contains("ngày") || rowJoined.contains("giờ") || rowJoined.contains("từ") || rowJoined.contains("đến") || rowJoined.contains("dài"))
+
             val isHeader = gridRow.carriedCols.isEmpty() && (
                 idx == 0 ||
                     gridRow.thCount >= 2 ||
@@ -2718,7 +3165,7 @@ object ShipRepository {
                     rowJoined.contains("tàu di chuyển") ||
                     (rowJoined.contains("grt") && (rowJoined.contains("cầu bến") || rowJoined.contains("dài") || rowJoined.contains("từ"))) ||
                     (rowJoined.contains("dwt") && (rowJoined.contains("dài") || rowJoined.contains("mớn") || rowJoined.contains("tên tàu"))) ||
-                    (lastWasHeader && (rowJoined.contains("ngày") || rowJoined.contains("giờ") || rowJoined.contains("từ") || rowJoined.contains("đến") || rowJoined.contains("dài")))
+                    isSubHeaderRow
                 )
             if (isHeader) {
                 headers = if (lastWasHeader && rawCells.size < headers.size) mergeSubHeaders(headers, rawCells) else rawCells
@@ -2759,8 +3206,9 @@ object ShipRepository {
             val row = gridRows[i]
             val nonEmpty = row.cells.filter { it.isNotBlank() }
             if (nonEmpty.isEmpty()) continue
-            val joined = nonEmpty.joinToString(" ")
-            detectSectionType(joined)?.let { return it }
+            if (nonEmpty.distinct().size <= 2) {
+                detectSectionType(nonEmpty.distinct().joinToString(" "))?.let { return it }
+            }
             detectTypeFromHeaders(nonEmpty)?.let { return it }
         }
         return null
@@ -2851,7 +3299,6 @@ object ShipRepository {
             var lastRowWasHeader = false
             var skipCurrentTable = false
             var lastShipInTable: JSONObject? = null
-            var lastSttNumInSection = 0
 
             for ((idx, gridRow) in gridRows.withIndex()) {
                 val rawCells = gridRow.cells
@@ -2866,13 +3313,11 @@ object ShipRepository {
                     detectSectionType(rowJoined)?.let {
                         currentType = it
                         lastShipInTable = null
-                        lastSttNumInSection = 0
                     }
                     val divDates = extractAllDistinctDates(rowJoined, contextWindow)
                     if (divDates.size == 1) {
                         val dk = divDates.first()
                         currentDate = dk
-                        lastSttNumInSection = 0
                         if (!preferDefaultDate) {
                             lastTableEffectiveDate = dk
                         }
@@ -2880,6 +3325,12 @@ object ShipRepository {
                     lastRowWasHeader = false
                     continue
                 }
+
+                val isSubHeaderRow = lastRowWasHeader &&
+                    !rawCells[0].matches(sttTokenRegex) &&
+                    !timeRegex.containsMatchIn(rowJoined) &&
+                    (gridRow.thCount >= 1 || rawCells.size < headers.size) &&
+                    (rowJoined.contains("ngày") || rowJoined.contains("giờ") || rowJoined.contains("từ") || rowJoined.contains("đến") || rowJoined.contains("dài"))
 
                 val isHeader = gridRow.carriedCols.isEmpty() && (
                     idx == 0 ||
@@ -2891,20 +3342,25 @@ object ShipRepository {
                         rowJoined.contains("tàu di chuyển") ||
                         (rowJoined.contains("grt") && (rowJoined.contains("cầu bến") || rowJoined.contains("dài") || rowJoined.contains("từ"))) ||
                         (rowJoined.contains("dwt") && (rowJoined.contains("dài") || rowJoined.contains("mớn") || rowJoined.contains("tên tàu"))) ||
-                        (lastRowWasHeader && (rowJoined.contains("ngày") || rowJoined.contains("giờ") || rowJoined.contains("từ") || rowJoined.contains("đến") || rowJoined.contains("dài")))
+                        isSubHeaderRow
                     )
 
                 if (isHeader) {
-                    detectSectionType(rowJoined)?.let { newSecType ->
-                        if (newSecType != currentType) lastSttNumInSection = 0
-                        currentType = newSecType
+                    val headerSecType = if (distinctNonEmpty.size <= 2) {
+                        detectSectionType(rowJoined)
+                    } else if (currentType == null) {
+                        detectTypeFromHeaders(distinctNonEmpty)
+                    } else {
+                        null
+                    }
+                    if (headerSecType != null) {
+                        currentType = headerSecType
                         lastShipInTable = null
                     }
                     val hdrDates = extractAllDistinctDates(rowJoined, contextWindow)
                     if (hdrDates.size == 1) {
                         val dk = hdrDates.first()
                         currentDate = dk
-                        lastSttNumInSection = 0
                         if (!preferDefaultDate) {
                             lastTableEffectiveDate = dk
                         }
@@ -3010,9 +3466,7 @@ object ShipRepository {
                 val flag = pickField(alignedHeaders, rawCells, listOf("quốc tịch", "quoc tich", "cờ", "flag"))?.trim().orEmpty()
                 val callsign = pickField(alignedHeaders, rawCells, listOf("hô hiệu", "ho hieu", "callsign", "call sign"))?.trim().orEmpty()
 
-                if (route.isBlank() && looksLikePilotName(name)) {
-                    continue
-                }
+                // Cảng vụ single-source: keep all valid vessel rows
 
                 val specParts = mutableListOf<String>()
                 if (dims.loa.isNotEmpty()) specParts.add("Dài: ${dims.loa}")
@@ -3065,7 +3519,6 @@ object ShipRepository {
 
                 val timeInfo = extractRowTimeInfo(alignedHeaders, rawCells, finalType, gridRow.struckCols)
                 val time = timeInfo.time
-                val sortMinutes = extractSortMinutes(time)
 
                 val rawNoteCell = pickField(alignedHeaders, rawCells, listOf("ghi chú", "trạng thái", "tình trạng", "diễn giải", "note", "remark", "status")) ?: ""
                 val noteLower = rawNoteCell.lowercase(viLocale)
@@ -3146,12 +3599,19 @@ object ShipRepository {
         moveType: String,
         validWindow: Set<String>
     ): String? {
-        val ignoredDateHeaders = listOf("cập nhật", "ngày lập", "ngày đăng", "ngày tạo")
+        val baseIgnoredHeaders = listOf("cập nhật", "ngày lập", "ngày đăng", "ngày tạo")
+        val oppositeMoveDateHeaders = when (moveType) {
+            "in" -> listOf("rời cảng", "ngày rời", "giờ rời", "ngày đi", "giờ đi", "xuất bến", "xuất cảng", "etd")
+            "out" -> listOf("đến cảng", "vào cảng", "ngày đến", "ngày vào", "ngày cập", "giờ đến", "giờ vào", "vào cầu", "eta")
+            "move" -> listOf("rời cảng", "ngày rời cảng", "thời gian rời cảng", "ngày đến", "ngày vào")
+            else -> emptyList()
+        }
+        val ignoredDateHeaders = baseIgnoredHeaders + oppositeMoveDateHeaders
 
         val preferredKeywords = when (moveType) {
-            "out" -> listOf("ngày rời", "ngày ra", "ngày đi", "etd", "rời")
-            "move" -> listOf("ngày dời", "ngày chuyển", "ngày di chuyển")
-            else -> listOf("ngày vào", "ngày đến", "ngày cập", "eta")
+            "out" -> listOf("ngày rời", "thời gian rời", "ngày ra", "ngày đi", "etd", "rời")
+            "move" -> listOf("ngày dời", "thời gian di chuyển", "ngày chuyển", "ngày di chuyển")
+            else -> listOf("ngày vào", "ngày đến", "dự kiến đến", "ngày cập", "eta")
         }
         val strictDateKeywords = listOf("ngày", "ngay", "date")
         val datetimeKeywords = listOf("eta", "etd", "pob", "thời gian", "t.g", "tg", "t/g", "dự kiến", "lúc", "kế hoạch", "khởi hành", "thực hiện", "giờ")
@@ -3232,9 +3692,15 @@ object ShipRepository {
         struckCols: Set<Int>
     ): TimeParseResult {
         val preferred = when (moveType) {
-            "out" -> listOf("giờ rời", "giờ ra", "etd")
-            "move" -> listOf("giờ dời", "giờ chuyển")
-            else -> listOf("giờ vào", "giờ đến", "eta")
+            "out" -> listOf("giờ rời", "thời gian rời", "dự kiến rời", "ngày rời", "giờ ra", "etd")
+            "move" -> listOf("giờ dời", "thời gian di chuyển", "giờ di chuyển", "ngày dời", "giờ chuyển")
+            else -> listOf("giờ vào", "giờ đến", "dự kiến đến", "đến vt", "vào cầu", "cập cầu", "eta")
+        }
+        val excludedTimeHeaders = when (moveType) {
+            "in" -> listOf("rời cảng", "giờ rời cảng", "thời gian rời cảng", "ngày đi", "giờ đi", "etd")
+            "out" -> listOf("giờ đến", "giờ vào", "vào cầu", "eta")
+            "move" -> listOf("rời cảng", "thời gian rời cảng")
+            else -> emptyList()
         }
         val timeKeywords = preferred + listOf("giờ", "gio", "t.g", "tg", "t/g", "thời gian", "pob", "eta", "etd", "lúc", "dự kiến", "khởi hành", "thực hiện")
 
@@ -3242,6 +3708,7 @@ object ShipRepository {
             for (i in headers.indices) {
                 if (i >= cells.size) break
                 val h = headers[i].lowercase(viLocale)
+                if (excludedTimeHeaders.any { h.contains(it) }) continue
                 val c = cells[i].trim()
                 if (c.isBlank()) continue
                 if (h.contains(kw)) {
@@ -3252,6 +3719,8 @@ object ShipRepository {
         }
 
         for (i in cells.indices) {
+            val h = if (i < headers.size) headers[i].lowercase(viLocale) else ""
+            if (excludedTimeHeaders.any { h.contains(it) }) continue
             val parsed = parseTimeCell(cells[i].trim(), struckCols.contains(i))
             if (parsed != null) return parsed
         }

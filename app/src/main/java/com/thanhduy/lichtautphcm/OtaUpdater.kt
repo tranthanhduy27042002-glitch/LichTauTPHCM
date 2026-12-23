@@ -24,7 +24,7 @@ object OtaUpdater {
     private val semverRegex = Regex("""(\d+)\.(\d+)(?:\.(\d+))?""")
 
     private val client: OkHttpClient by lazy {
-        ShipRepository.sharedClient.newBuilder()
+        ShipRepository.secureClient.newBuilder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(45, TimeUnit.SECONDS)
             .callTimeout(60, TimeUnit.SECONDS)
@@ -76,14 +76,19 @@ object OtaUpdater {
         val major = m.groupValues[1].toIntOrNull() ?: 0
         val minor = m.groupValues[2].toIntOrNull() ?: 0
         val patch = m.groupValues[3].toIntOrNull() ?: 0
-        return major * 100 + minor * 10 + patch
+        return if (minor < 10 && patch < 10) {
+            major * 100 + minor * 10 + patch
+        } else {
+            major * 10000 + minor * 100 + patch
+        }
     }
 
     private data class RemoteReleaseInfo(
         val versionCode: Int,
         val versionName: String,
         val apkUrl: String,
-        val notes: String
+        val notes: String,
+        val isEstimatedCode: Boolean = false
     )
 
     private fun fetchFromVersionJson(repoOrUrl: String): RemoteReleaseInfo? {
@@ -106,8 +111,8 @@ object OtaUpdater {
                 val rName = json.optString("versionName", "").trim()
                 val apkUrl = json.optString("apkUrl", "").trim()
                 val notes = json.optString("releaseNotes", "").trim()
-                if (!apkUrl.startsWith("http")) return@use null
-                RemoteReleaseInfo(rCode, rName, apkUrl, notes)
+                if (!apkUrl.startsWith("https://")) return@use null
+                RemoteReleaseInfo(rCode, rName, apkUrl, notes, isEstimatedCode = false)
             }
         }.getOrNull()
     }
@@ -135,14 +140,14 @@ object OtaUpdater {
                     val a = assets.optJSONObject(i) ?: continue
                     val name = a.optString("name", "").lowercase(Locale.US)
                     val dl = a.optString("browser_download_url", "").trim()
-                    if (name.endsWith(".apk") && dl.startsWith("http")) {
+                    if (name.endsWith(".apk") && dl.startsWith("https://")) {
                         apkUrl = dl
                         break
                     }
                 }
                 if (apkUrl.isBlank()) return@use null
                 val codeEst = semverToNumericCode(tag)
-                RemoteReleaseInfo(codeEst, tag, apkUrl, notes)
+                RemoteReleaseInfo(codeEst, tag, apkUrl, notes, isEstimatedCode = true)
             }
         }.getOrNull()
     }
@@ -159,7 +164,7 @@ object OtaUpdater {
         val chosen = when {
             fromJson != null && fromRelease != null -> {
                 val cmpName = compareSemver(fromRelease.versionName, fromJson.versionName)
-                if (cmpName > 0 || (cmpName == 0 && fromRelease.versionCode > fromJson.versionCode)) {
+                if (cmpName > 0 || (cmpName == 0 && !fromRelease.isEstimatedCode && fromRelease.versionCode > fromJson.versionCode)) {
                     fromRelease
                 } else {
                     fromJson
@@ -170,9 +175,11 @@ object OtaUpdater {
             else -> throw IllegalStateException("Không thể kết nối GitHub để kiểm tra bản cập nhật.")
         }
 
-        val newerByCode = chosen.versionCode > BuildConfig.VERSION_CODE
-        val newerByName = compareSemver(chosen.versionName, BuildConfig.VERSION_NAME) > 0
-        val hasUpdate = chosen.apkUrl.startsWith("http") && (newerByCode || newerByName)
+        val semverCmp = compareSemver(chosen.versionName, BuildConfig.VERSION_NAME)
+        val newerByName = semverCmp > 0
+        val newerByCode = !chosen.isEstimatedCode && chosen.versionCode > BuildConfig.VERSION_CODE &&
+            (chosen.versionName.isBlank() || semverCmp >= 0)
+        val hasUpdate = chosen.apkUrl.startsWith("https://") && (newerByName || newerByCode)
 
         return JSONObject().apply {
             put("ok", true)
